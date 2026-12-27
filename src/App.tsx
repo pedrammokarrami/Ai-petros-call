@@ -104,29 +104,35 @@ export default function App() {
       void err;
     };
 
+    let unsubscribe: (() => void) | null = null;
+    let poll = 0;
+
+    const startRealtime = () => {
+      if (cancelled || unsubscribe) return;
+      unsubscribe = api.subscribe(applySnapshot, handleStatus);
+      poll = window.setInterval(() => {
+        api
+          .state()
+          .then((snapshot) => {
+            applySnapshot(snapshot);
+            handleStatus(true);
+          })
+          .catch(handleErrorSoft);
+      }, 5000);
+    };
+
     api
       .state()
       .then((snapshot) => {
         applySnapshot(snapshot);
         handleStatus(true);
+        startRealtime();
       })
       .catch(handleError);
 
-    if (cancelled) return undefined;
-    const unsubscribe = api.subscribe(applySnapshot, handleStatus);
-    const poll = window.setInterval(() => {
-      api
-        .state()
-        .then((snapshot) => {
-          applySnapshot(snapshot);
-          handleStatus(true);
-        })
-        .catch(handleErrorSoft);
-    }, 5000);
-
     return () => {
       cancelled = true;
-      unsubscribe();
+      unsubscribe?.();
       window.clearInterval(poll);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

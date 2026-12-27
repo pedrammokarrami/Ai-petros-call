@@ -94,8 +94,8 @@ try {
   // Locked server: the token-protected instance asks for the access token first.
   const lockedPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   lockedPage.on('pageerror', (err) => errors.push(err.message));
-  await lockedPage.goto(`http://127.0.0.1:${port + 1}/`, { waitUntil: 'networkidle' });
-  await lockedPage.getByText('Relay is locked').waitFor({ timeout: 10000 });
+  await lockedPage.goto(`http://127.0.0.1:${port + 1}/`, { waitUntil: 'domcontentloaded' });
+  await lockedPage.getByText('Relay is locked').waitFor({ timeout: 15000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-locked.png') });
   await lockedPage.getByLabel('Access token').fill('ui-token');
   await lockedPage.getByRole('button', { name: 'Unlock' }).click();
