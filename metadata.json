@@ -1,0 +1,8 @@
+{
+  "name": "Relay",
+  "description": "Unified iOS-inspired phone calls and SMS messaging workspace.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
