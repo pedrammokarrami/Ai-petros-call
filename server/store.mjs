@@ -198,8 +198,8 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (!entry) {
       entry = {
         id: callId || `call-${randomUUID().slice(0, 8)}`,
-        phone,
-        name: name || phone,
+        phone: phone || 'unknown',
+        name: name || phone || 'unknown',
         startedAt: startedAt || new Date().toISOString(),
         direction: 'incoming',
         answered: false,

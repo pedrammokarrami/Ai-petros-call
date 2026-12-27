@@ -97,12 +97,15 @@ export function normalizeCallEvent(body) {
   const event = String(body.event || '');
   if (!event.startsWith('call:')) return null;
   const p = body.payload && typeof body.payload === 'object' ? body.payload : body;
+  const callId = String(p.callId ?? p.id ?? '').trim() || undefined;
   const phone = String(p.number ?? p.phone ?? p.sender ?? p.from ?? '').trim();
-  if (!phone) return null;
+  // A call:ended event may come without the number (call log access revoked):
+  // the call id is enough to close the record opened by call:incoming.
+  if (!phone && !callId) return null;
   const duration = p.durationSec ?? p.duration;
   return {
     event,
-    callId: String(p.callId ?? p.id ?? '').trim() || undefined,
+    callId,
     phone,
     startedAt: p.startedAt ?? p.started_at ?? p.timestamp ?? new Date().toISOString(),
     endedAt: p.endedAt ?? p.ended_at ?? undefined,
