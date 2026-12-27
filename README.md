@@ -35,7 +35,8 @@ server/
 tests/
   ui-smoke.mjs  Playwright smoke test of the built UI
 android/        Petros Call Android app (Kotlin + Jetpack Compose): receives SMS and
-                incoming calls and posts them to the server; APK built by GitHub Actions
+                incoming calls and posts them to the server; the APK is built by GitHub
+                Actions and served at https://aipetros.xyz/petros-call/petros-call.apk
 Dockerfile      single container: build the UI, run the server
 docs/SETUP.md   Persian setup guide
 docs/ANDROID.md Persian Android phone guide
@@ -79,6 +80,7 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 | GET | `/api/state` | token | all threads + gateway mode |
 | GET | `/api/events` | token | Server-Sent Events stream (`state` events) |
 | POST | `/api/send` | token | `{threadId, text, attachment?}` → store, send via `/3rdparty/v1/messages`; failures come back as `sendError` and status `Failed` |
+| GET | `/api/apk` | none | the latest Android APK (`petros-call.apk`, published to the server on deploy) |
 | POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`), the Petros Call Android app's `call:incoming` / `call:ended` events, or a flat `{from, text}` |
 | POST | `/api/threads` | token | `{id?, name, phone, contactId?}` open or create a thread |
 | POST | `/api/threads/:id/read` · `/pin` | token | clear unread · toggle pin |

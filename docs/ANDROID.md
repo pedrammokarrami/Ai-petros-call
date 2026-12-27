@@ -5,9 +5,11 @@
 اپ اندروید این پروژه با Kotlin + Jetpack Compose ساخته شده و کارش این است که پیامک‌های
 ورودی و تماس‌های ورودی را بگیرد و با امضای وب‌هوک به سرور بفرستد.
 
-- **گرفتن APK:** در GitHub → Actions → workflow **Android APK** → آخرین ران موفق →
-  Artifact به نام `petros-call-android-apk` (فایل `app-debug.apk`) را دانلود و روی گوشی
-  نصب کن (نصب از منابع ناشناس را برای فایل‌منیجر اجازه بده).
+- **گرفتن APK:** لینک دانلود مستقیم روی دامنهٔ خودت:
+  **<https://aipetros.xyz/petros-call/petros-call.apk>**
+  (هر بار که بیلد اندروید در GitHub Actions موفق شود، همان‌جا به‌روز می‌شود. نسخهٔ جایگزین:
+  Releases با تگ `android-latest` در GitHub → فایل `petros-call.apk`.) فایل را روی گوشی
+  نصب کن و نصب از منابع ناشناس را برای فایل‌منیجر اجازه بده.
 - **تنظیمات اپ:**
   1. در بخش Server آدرس سرور را بگذار: `https://aipetros.xyz/petros-call/`
   2. در فیلد **Webhook signing key** همان مقدار `WEBHOOK_SECRET` سرور را وارد کن

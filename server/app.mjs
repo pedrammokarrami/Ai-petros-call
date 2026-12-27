@@ -34,12 +34,14 @@ function normalizeBase(raw) {
 }
 
 export function createConfig(env = process.env) {
+  const dataDir = env.DATA_DIR || path.resolve(process.cwd(), 'data');
   return {
     port: Number(env.PORT || 8080),
     host: env.HOST || '0.0.0.0',
     basePath: normalizeBase(env.BASE_PATH),
-    dataDir: env.DATA_DIR || path.resolve(process.cwd(), 'data'),
+    dataDir,
     distDir: env.DIST_DIR || fileURLToPath(new URL('../dist/', import.meta.url)),
+    apkPath: env.APK_PATH || path.join(dataDir, 'petros-call.apk'),
     tz: env.TZ_NAME || 'Asia/Tehran',
     gateway: gatewayFromEnv(env),
     apns: apnsFromEnv(env),
@@ -382,13 +384,32 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
 
       if (pathname.startsWith('/api/')) {
         if (req.method === 'GET' && pathname === '/api/health') {
+          const apkFile = path.resolve(config.apkPath);
+          const apkExists = fs.existsSync(apkFile);
           return sendJson(res, 200, {
             status: 'ok',
             service: 'petros-call',
             uptime_s: Math.round((Date.now() - startedAt) / 1000),
             gateway: { configured: config.gateway.configured, mode: config.gateway.configured ? 'android-sms-gateway' : 'demo' },
             apns: { configured: Boolean(apns?.configured) },
+            apk: { available: apkExists, bytes: apkExists ? fs.statSync(apkFile).size : 0 },
           });
+        }
+        if (pathname === '/api/apk' && (req.method === 'GET' || req.method === 'HEAD')) {
+          const apkFile = path.resolve(config.apkPath);
+          if (!fs.existsSync(apkFile)) {
+            res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+            return res.end('APK not published yet');
+          }
+          const stat = fs.statSync(apkFile);
+          res.writeHead(200, {
+            'content-type': 'application/vnd.android.package-archive',
+            'content-length': stat.size,
+            'content-disposition': 'attachment; filename="petros-call.apk"',
+            'cache-control': 'no-cache',
+          });
+          if (req.method === 'HEAD') return res.end();
+          return fs.createReadStream(apkFile).pipe(res);
         }
         if (req.method === 'POST' && pathname === '/api/inbox') return await handleInbound(req, res);
         if (!isAuthorized(req, url)) {

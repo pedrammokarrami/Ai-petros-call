@@ -598,6 +598,35 @@ test('a retried inbound SMS with the same messageId is stored once', async () =>
   }
 });
 
+test('the Android APK is published at /api/apk without auth', async () => {
+  const dir = tempDir('apk');
+  const apkPath = path.join(dir, 'petros-call.apk');
+  fs.writeFileSync(apkPath, Buffer.from('PK\u0003\u0004fake-apk-bytes'));
+  const s = await startServer({ API_TOKEN: 'tok_123', APK_PATH: apkPath });
+  try {
+    const health = await (await fetch(`${s.base}/api/health`)).json();
+    assert.equal(health.apk.available, true);
+    assert.equal(health.apk.bytes, fs.statSync(apkPath).size);
+
+    const res = await fetch(`${s.base}/api/apk`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'application/vnd.android.package-archive');
+    assert.match(res.headers.get('content-disposition'), /petros-call\.apk/);
+    assert.equal((await res.text()).startsWith('PK'), true);
+  } finally {
+    await s.stop();
+  }
+
+  const empty = await startServer({ APK_PATH: path.join(dir, 'missing.apk') });
+  try {
+    assert.equal((await fetch(`${empty.base}/api/apk`)).status, 404);
+    const health = await (await fetch(`${empty.base}/api/health`)).json();
+    assert.equal(health.apk.available, false);
+  } finally {
+    await empty.stop();
+  }
+});
+
 test('SSE stream pushes state events after an inbound SMS', async () => {
   const s = await startServer();
   try {
