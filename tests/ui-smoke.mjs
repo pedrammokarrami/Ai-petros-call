@@ -121,12 +121,12 @@ try {
   });
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = crypto.createHmac('sha256', deviceSecret).update(smsBody).update(timestamp).digest('hex');
-  const inbound = await fetch(`${lockedBase}/api/inbox`, {
+  const pairedInbound = await fetch(`${lockedBase}/api/inbox`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-timestamp': timestamp, 'x-signature': signature },
     body: smsBody,
   });
-  assert.equal(inbound.status, 200);
+  assert.equal(pairedInbound.status, 200);
   await lockedPage.getByRole('button', { name: /Messages/ }).first().click();
   await lockedPage.getByText('Paired message from the phone').first().waitFor({ timeout: 10000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-unlocked.png') });

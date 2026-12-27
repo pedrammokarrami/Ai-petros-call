@@ -100,15 +100,16 @@ private fun PetrosCallScreen() {
     val pairCode = remember(revision) { Pairing.codeFor(Prefs.deviceSecret(ctx)) }
     val secondsLeft = remember(revision) { Pairing.secondsLeft() }
 
-    fun registerDevice(refresh: Boolean) {
-        if (testing && refresh) return
-        testing = refresh
-        scope.launch {
-            val ok = withContext(Dispatchers.IO) { Uploader.register(ctx.applicationContext) }
-            Prefs.setRegistered(ctx, ok)
-            testing = false
-            message = if (ok) "This phone is registered with the server" else "Could not register — check the server address"
-            revision++
+    val registerDevice: (Boolean) -> Unit = { refresh ->
+        if (!(testing && refresh)) {
+            testing = refresh
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) { Uploader.register(ctx.applicationContext) }
+                Prefs.setRegistered(ctx, ok)
+                testing = false
+                message = if (ok) "This phone is registered with the server" else "Could not register — check the server address"
+                revision++
+            }
         }
     }
 
