@@ -59,16 +59,18 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 
 ## Security
 
-- **API token.** Set `API_TOKEN` to require authentication on every `/api/*` call except
-  `/api/health` and `/api/inbox`. Clients authenticate with
-  `Authorization: Bearer <token>`, `X-Petros-Token`, the `petros_token` cookie, or
-  `?token=<token>` (used by the event stream). Without the token the web app shows the
-  unlock screen; `https://…/petros-call/?token=<token>` unlocks it in one tap.
-- **Webhook signature.** With `WEBHOOK_SECRET` set, `/api/inbox` only accepts requests
-  signed the way the SMS Gateway app signs them:
-  `X-Signature = hex(HMAC-SHA256(secret, rawBody + X-Timestamp))`, with `X-Timestamp`
-  no older than `WEBHOOK_MAX_AGE_SEC` (default 300 s). The `x-petros-secret` header with
-  the same value is accepted for SmsForwarder or curl.
+- **6-digit pair code.** `PAIR_CODE` is one random number (for example `482913`) that pairs
+  the web app and the phone. It unlocks every `/api/*` call except `/api/health`,
+  `/api/apk` and `/api/inbox`: clients send `Authorization: Bearer <code>`,
+  `X-Petros-Code`, the `petros_token` cookie, or `?code=<code>` (links and the event stream).
+  The web app shows the unlock screen asking for the 6 digits; `…/petros-call/?code=482913`
+  opens straight into the app. Because six digits can be guessed, failed attempts are counted
+  per client and blocked (`AUTH_FAIL_LIMIT`, default 20 in `AUTH_FAIL_WINDOW_SEC`, default 300 s).
+- **Webhook signature.** The Android app signs every event with the same pair code:
+  `X-Signature = hex(HMAC-SHA256(code, rawBody + X-Timestamp))`, with `X-Timestamp` no older
+  than `WEBHOOK_MAX_AGE_SEC` (default 300 s). The `x-petros-secret` header with the same
+  value is accepted for SmsForwarder or curl. The older `API_TOKEN` / `WEBHOOK_SECRET`
+  variables still work when `PAIR_CODE` is empty.
 - **Demo purge.** Seeded demo threads are marked internally and removed once the gateway
   is connected.
 

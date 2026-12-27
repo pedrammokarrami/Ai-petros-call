@@ -20,7 +20,10 @@ object Uploader {
         return if (root.isEmpty()) "" else "$root/api/health"
     }
 
-    /** Hex HMAC-SHA256 over rawBody + timestamp, matching smsgateway.VerifyWebhookSignature. */
+    /**
+     * Hex HMAC-SHA256 over rawBody + timestamp, keyed with the 6-digit pair code
+     * (the server checks the same scheme as smsgateway.VerifyWebhookSignature).
+     */
     fun sign(secret: String, body: String, timestamp: String): String {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), "HmacSHA256"))

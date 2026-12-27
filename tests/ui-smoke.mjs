@@ -43,7 +43,7 @@ async function waitForHealth(target) {
 }
 
 const server = startServer(port);
-const lockedServer = startServer(port + 1, { API_TOKEN: 'ui-token' });
+const lockedServer = startServer(port + 1, { PAIR_CODE: '123456' });
 let browser;
 try {
   await waitForHealth(base);
@@ -97,7 +97,7 @@ try {
   await lockedPage.goto(`http://127.0.0.1:${port + 1}/`, { waitUntil: 'domcontentloaded' });
   await lockedPage.getByText('Relay is locked').waitFor({ timeout: 15000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-locked.png') });
-  await lockedPage.getByLabel('Access token').fill('ui-token');
+  await lockedPage.getByLabel('Pair code').fill('123456');
   await lockedPage.getByRole('button', { name: 'Unlock' }).click();
   await lockedPage.getByRole('button', { name: /Messages/ }).first().click();
   await lockedPage.getByText('Claire Dubois').first().waitFor({ timeout: 10000 });

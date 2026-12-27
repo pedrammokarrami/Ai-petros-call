@@ -244,9 +244,10 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
-                    SecureField("Access token", text: $token)
+                    SecureField("Pair code (6 digits)", text: $token)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+                        .keyboardType(.numberPad)
                     Button("Save and reconnect") {
                         store.serverAddress = address
                         store.accessToken = token

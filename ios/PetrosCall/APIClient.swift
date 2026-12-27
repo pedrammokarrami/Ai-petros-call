@@ -7,7 +7,7 @@ enum APIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badURL: return "Server address is not valid."
-        case .http(401): return "Access token missing or wrong (HTTP 401)."
+        case .http(401): return "Pair code missing or wrong (HTTP 401)."
         case .http(let code): return "Server answered with HTTP \(code)."
         }
     }
@@ -31,7 +31,7 @@ final class APIClient {
         }
     }
 
-    /// Shared access token configured on the server (`API_TOKEN`).
+    /// The server's 6-digit pair code (`PAIR_CODE`), sent as a bearer token.
     var accessToken: String {
         get { UserDefaults.standard.string(forKey: tokenKey) ?? "" }
         set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: tokenKey) }

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Lock, Radio } from 'lucide-react';
+import { KeyRound, Radio } from 'lucide-react';
 import { setToken } from '../api';
 
 interface UnlockScreenProps {
@@ -7,16 +7,18 @@ interface UnlockScreenProps {
   error?: string | null;
 }
 
+const CODE_LENGTH = 6;
+
 export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const token = value.trim();
-    if (!token || busy) return;
+    const code = value.trim();
+    if (code.length !== CODE_LENGTH || busy) return;
     setBusy(true);
-    setToken(token);
+    setToken(code);
     try {
       await onUnlocked();
     } catch {
@@ -40,21 +42,24 @@ export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
         <div className="space-y-1.5">
           <h1 className="font-display text-[20px] font-bold tracking-tight">Relay is locked</h1>
           <p className="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] leading-snug">
-            Enter the access token from your Petros Call server to read and send messages.
+            Enter the 6-digit pair code shown for your Petros Call server. Your phone uses the same code.
           </p>
         </div>
 
-        <div className="w-full liquid-glass-orb h-12 rounded-full flex items-center pl-4 pr-2 gap-2">
-          <Lock className="w-4 h-4 text-[#8E8E93] shrink-0" aria-hidden="true" />
+        <div className="w-full liquid-glass-orb h-14 rounded-full flex items-center pl-4 pr-2 gap-2">
+          <KeyRound className="w-4 h-4 text-[#8E8E93] shrink-0" aria-hidden="true" />
           <input
-            type="password"
+            type="text"
+            inputMode="numeric"
+            pattern="[0-9]*"
+            maxLength={CODE_LENGTH}
             value={value}
-            onChange={(e) => setValue(e.target.value)}
-            placeholder="Access token"
-            aria-label="Access token"
-            autoComplete="current-password"
+            onChange={(e) => setValue(e.target.value.replace(/[^0-9]/g, '').slice(0, CODE_LENGTH))}
+            placeholder="6-digit code"
+            aria-label="Pair code"
+            autoComplete="one-time-code"
             autoFocus
-            className="flex-1 bg-transparent text-[15px] text-[#1C1C1E] dark:text-[#F2F2F7] placeholder:text-[#8E8E93] focus:outline-none min-w-0"
+            className="flex-1 bg-transparent text-[22px] tracking-[0.35em] font-semibold tabular-nums text-[#1C1C1E] dark:text-[#F2F2F7] placeholder:text-[#8E8E93] placeholder:tracking-normal placeholder:text-[15px] placeholder:font-normal focus:outline-none min-w-0"
           />
         </div>
 
@@ -66,7 +71,7 @@ export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
 
         <button
           type="submit"
-          disabled={!value.trim() || busy}
+          disabled={value.length !== CODE_LENGTH || busy}
           className="w-full min-h-[46px] rounded-full bg-[#007AFF] dark:bg-[#0A84FF] text-white text-[15px] font-semibold disabled:opacity-40 active:scale-[0.98] transition-all"
         >
           {busy ? 'Unlocking…' : 'Unlock'}

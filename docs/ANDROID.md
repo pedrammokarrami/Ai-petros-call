@@ -12,8 +12,9 @@
   نصب کن و نصب از منابع ناشناس را برای فایل‌منیجر اجازه بده.
 - **تنظیمات اپ:**
   1. در بخش Server آدرس سرور را بگذار: `https://aipetros.xyz/petros-call/`
-  2. در فیلد **Webhook signing key** همان مقدار `WEBHOOK_SECRET` سرور را وارد کن
-     (از `/opt/petros-call/credentials.txt` یا Artifact `petros-call-credentials`).
+  2. در فیلد **Pair code (6 digits)** همان کد ۶ رقمی سرور (`PAIR_CODE`) را وارد کن
+     (از `/opt/petros-call/credentials.txt`، Artifact `petros-call-credentials` یا انتهای
+     لاگ ران استقرار).
   3. دکمهٔ **Save** و بعد **Test connection**؛ باید «Server reachable» را ببینی.
 - **مجوزها:** دکمهٔ **Grant permissions** را بزن (SMS، Phone state، Call log، اعلان‌ها).
 - **روشن‌کردن ارسال:** سوییچ **Send SMS and calls to the server** را روشن کن؛ سرویس
@@ -23,7 +24,7 @@
   دیده می‌شود.
 - در سرور، پیامک‌ها در تب Messages و تماس‌ها در تب Recents اپ وب ظاهر می‌شوند.
 
-قالب رخدادهای ارسالی (همه با `X-Signature = hex(HMAC-SHA256(secret, rawBody + X-Timestamp))`):
+قالب رخدادهای ارسالی (همه با `X-Signature = hex(HMAC-SHA256(pairCode, rawBody + X-Timestamp))`):
 
 ```json
 {"event":"sms:received","deviceId":"android-…","payload":{"messageId":"…","sender":"+98…","message":"…","receivedAt":"…"}}
@@ -71,18 +72,17 @@ Authorization: Basic <user:pass>   یا   Bearer <JWT از /3rdparty/v1/auth/tok
 
 - URL: `https://aipetros.xyz/petros-call/api/inbox`
 - Event: `sms:received`
-- **Signing key**: همان مقدار `WEBHOOK_SECRET` سرور Petros Call.
+- **Signing key**: همان کد ۶ رقمی سرور (`PAIR_CODE`).
 
 اپ بدنه را این‌طور امضا می‌کند و سرور دقیقاً همین را بررسی می‌کند:
 
 ```
 X-Timestamp: <unix seconds>
-X-Signature: hex(HMAC-SHA256(signingKey, rawBody + X-Timestamp))
+X-Signature: hex(HMAC-SHA256(pairCode, rawBody + X-Timestamp))
 ```
 
-اگر Signing key خالی بماند و روی سرور `WEBHOOK_SECRET` تنظیم شده باشد، درخواست‌ها ۴۰۱
-می‌شوند. برای SmsForwarder یا تست دستی می‌توانی به‌جای امضا هدر
-`x-petros-secret: <WEBHOOK_SECRET>` بفرستی.
+اگر Signing key خالی بماند، درخواست‌ها ۴۰۱ می‌شوند. برای SmsForwarder یا تست دستی می‌توانی
+به‌جای امضا هدر `x-petros-secret: <PAIR_CODE>` بفرستی.
 
 نمونهٔ بدنهٔ ارسالی اپ:
 
@@ -112,7 +112,7 @@ curl -u "$SMS_GATEWAY_USER:$SMS_GATEWAY_PASS" \
 
 اگر اپ بالا نیامد، از **SmsForwarder** استفاده کن
 (<https://github.com/pppscn/SmsForwarder>): در آن یک Webhook به آدرس
-`https://aipetros.xyz/petros-call/api/inbox` با هدر `x-petros-secret` و بدنهٔ زیر بساز:
+`https://aipetros.xyz/petros-call/api/inbox` با هدر `x-petros-secret: <PAIR_CODE>` و بدنهٔ زیر بساز:
 
 ```json
 {"from":"[from]","text":"[content]"}

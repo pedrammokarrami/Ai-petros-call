@@ -58,14 +58,15 @@ export function setToken(token: string) {
     : `petros_token=; path=${cookiePath()}; max-age=0; SameSite=Strict${secure}`;
 }
 
-// Accepts ?token=<access token> once, stores it and removes it from the URL so
-// links can unlock the app without leaving the token in the address bar.
+// Accepts ?code=<pair code> (or the older ?token=) once, stores it and removes it
+// from the URL so links can unlock the app without leaving the code in the address bar.
 export function consumeUrlToken() {
   try {
     const url = new URL(window.location.href);
-    const token = url.searchParams.get('token');
-    if (!token) return;
-    setToken(token);
+    const code = url.searchParams.get('code') || url.searchParams.get('token');
+    if (!code) return;
+    setToken(code);
+    url.searchParams.delete('code');
     url.searchParams.delete('token');
     window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
   } catch {

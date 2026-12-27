@@ -235,6 +235,48 @@ test('API token protects state, send, threads and devices', async () => {
   }
 });
 
+test('the 6-digit pair code unlocks the API and signs webhooks; wrong guesses are rate limited', async () => {
+  const s = await startServer({ PAIR_CODE: '482913', AUTH_FAIL_LIMIT: '4', AUTH_FAIL_WINDOW_SEC: '60' });
+  try {
+    const state = await fetch(`${s.base}/api/state`, { headers: { authorization: 'Bearer 482913' } });
+    assert.equal(state.status, 200);
+    assert.equal((await state.json()).auth.required, true);
+    assert.equal((await fetch(`${s.base}/api/state?code=482913`)).status, 200, '?code= works for links');
+    assert.equal(
+      (await fetch(`${s.base}/api/state`, { headers: { cookie: 'petros_token=482913' } })).status,
+      200,
+      'the cookie works for the event stream',
+    );
+
+    const body = JSON.stringify({
+      event: 'sms:received',
+      payload: { messageId: 'pair-1', sender: '+15551230000', message: 'from pair code' },
+    });
+    const valid = sign('482913', body);
+    const webhook = await fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-timestamp': valid.timestamp, 'x-signature': valid.signature },
+      body,
+    });
+    assert.equal(webhook.status, 200, 'the phone signs with the same 6-digit code');
+
+    for (let i = 0; i < 4; i += 1) {
+      const wrong = await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer 00000${i}` } });
+      assert.equal(wrong.status, 401);
+    }
+    const blocked = await fetch(`${s.base}/api/state`, { headers: { authorization: 'Bearer 482913' } });
+    assert.equal(blocked.status, 429, 'after the limit even the right code waits');
+    const blockedWebhook = await fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body,
+    });
+    assert.equal(blockedWebhook.status, 429);
+  } finally {
+    await s.stop();
+  }
+});
+
 test('sending a message stores it and produces the demo reply', async () => {
   const s = await startServer();
   try {

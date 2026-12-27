@@ -35,6 +35,10 @@ function normalizeBase(raw) {
 
 export function createConfig(env = process.env) {
   const dataDir = env.DATA_DIR || path.resolve(process.cwd(), 'data');
+  // One 6-digit pair code identifies the owner's web app and phone together:
+  // it unlocks the web API and keys the webhook signature. The older separate
+  // API_TOKEN / WEBHOOK_SECRET variables still work when PAIR_CODE is absent.
+  const pairCode = (env.PAIR_CODE || '').trim();
   return {
     port: Number(env.PORT || 8080),
     host: env.HOST || '0.0.0.0',
@@ -45,9 +49,12 @@ export function createConfig(env = process.env) {
     tz: env.TZ_NAME || 'Asia/Tehran',
     gateway: gatewayFromEnv(env),
     apns: apnsFromEnv(env),
-    apiToken: (env.API_TOKEN || '').trim(),
-    webhookSecret: (env.WEBHOOK_SECRET || '').trim(),
+    pairCode,
+    apiToken: pairCode || (env.API_TOKEN || '').trim(),
+    webhookSecret: pairCode || (env.WEBHOOK_SECRET || '').trim(),
     webhookMaxAgeSec: env.WEBHOOK_MAX_AGE_SEC === undefined ? 300 : Number(env.WEBHOOK_MAX_AGE_SEC),
+    authFailLimit: env.AUTH_FAIL_LIMIT === undefined ? 20 : Number(env.AUTH_FAIL_LIMIT),
+    authFailWindowSec: env.AUTH_FAIL_WINDOW_SEC === undefined ? 300 : Number(env.AUTH_FAIL_WINDOW_SEC),
   };
 }
 
@@ -115,8 +122,10 @@ export function requestToken(req, url) {
   const auth = req.headers.authorization || '';
   if (/^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim();
   if (req.headers['x-petros-token']) return String(req.headers['x-petros-token']).trim();
+  if (req.headers['x-petros-code']) return String(req.headers['x-petros-code']).trim();
   const cookies = parseCookies(req.headers.cookie);
   if (cookies[TOKEN_COOKIE]) return cookies[TOKEN_COOKIE];
+  if (url && url.searchParams.get('code')) return url.searchParams.get('code').trim();
   if (url && url.searchParams.get('token')) return url.searchParams.get('token').trim();
   return '';
 }
@@ -185,6 +194,56 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     return Boolean(token) && safeEqual(token, config.apiToken);
   }
 
+  // A 6-digit code is easy to guess by brute force, so failed attempts per client
+  // are counted and blocked for a while once the limit is reached.
+  const authFailures = new Map();
+
+  function clientIp(req) {
+    const forwarded = req.headers['x-forwarded-for'];
+    if (typeof forwarded === 'string' && forwarded.trim()) {
+      return forwarded.split(',')[0].trim();
+    }
+    return req.socket?.remoteAddress || 'unknown';
+  }
+
+  function isBlocked(ip) {
+    const entry = authFailures.get(ip);
+    if (!entry) return false;
+    if (Date.now() > entry.resetAt) {
+      authFailures.delete(ip);
+      return false;
+    }
+    return entry.count >= config.authFailLimit;
+  }
+
+  function recordFailure(ip) {
+    const now = Date.now();
+    const entry = authFailures.get(ip);
+    if (!entry || now > entry.resetAt) {
+      authFailures.set(ip, { count: 1, resetAt: now + config.authFailWindowSec * 1000 });
+    } else {
+      entry.count += 1;
+    }
+    if (authFailures.size > 1000) {
+      for (const [key, value] of authFailures) {
+        if (now > value.resetAt) authFailures.delete(key);
+      }
+    }
+  }
+
+  function clearFailures(ip) {
+    authFailures.delete(ip);
+  }
+
+  function blockedResponse(res) {
+    res.writeHead(429, {
+      'content-type': 'application/json; charset=utf-8',
+      'retry-after': String(config.authFailWindowSec),
+      'cache-control': 'no-store',
+    });
+    res.end(JSON.stringify({ ok: false, error: 'too many wrong codes, try again later' }));
+  }
+
   async function pushInbound(thread, message) {
     if (!apns || !apns.configured) return;
     const devices = store.listDevices();
@@ -219,6 +278,8 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
   }
 
   async function handleInbound(req, res) {
+    const ip = clientIp(req);
+    if (isBlocked(ip)) return blockedResponse(res);
     const raw = await readBody(req);
     if (config.webhookSecret) {
       const headerSecret = req.headers['x-petros-secret'];
@@ -230,7 +291,11 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         maxAgeSec: config.webhookMaxAgeSec,
       });
       const ok = signed || (Boolean(headerSecret) && safeEqual(headerSecret, config.webhookSecret));
-      if (!ok) return sendJson(res, 401, { ok: false, error: 'invalid webhook signature' });
+      if (!ok) {
+        recordFailure(ip);
+        return sendJson(res, 401, { ok: false, error: 'invalid webhook signature' });
+      }
+      clearFailures(ip);
     }
     let body = {};
     try {
@@ -412,8 +477,14 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           return fs.createReadStream(apkFile).pipe(res);
         }
         if (req.method === 'POST' && pathname === '/api/inbox') return await handleInbound(req, res);
-        if (!isAuthorized(req, url)) {
-          return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+        {
+          const ip = clientIp(req);
+          if (isBlocked(ip)) return blockedResponse(res);
+          if (!isAuthorized(req, url)) {
+            if (config.apiToken) recordFailure(ip);
+            return sendJson(res, 401, { ok: false, error: 'unauthorized' });
+          }
+          clearFailures(ip);
         }
         if (req.method === 'GET' && pathname === '/api/state') {
           return sendJson(res, 200, statePayload({ time: timeLabel(), serverTime: new Date().toISOString() }));
