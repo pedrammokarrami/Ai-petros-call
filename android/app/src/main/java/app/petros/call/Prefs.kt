@@ -44,6 +44,28 @@ object Prefs {
         return created
     }
 
+    /** Secret generated on this phone: it keys the webhook signature and the rotating code. */
+    fun deviceSecret(ctx: Context): String {
+        val existing = sp(ctx).getString("device_secret", null)
+        if (!existing.isNullOrEmpty()) return existing
+        val bytes = ByteArray(16)
+        java.security.SecureRandom().nextBytes(bytes)
+        val created = bytes.joinToString("") { byte ->
+            (byte.toInt() and 0xFF).toString(16).padStart(2, '0')
+        }
+        sp(ctx).edit().putString("device_secret", created).apply()
+        return created
+    }
+
+    fun deviceName(ctx: Context): String =
+        sp(ctx).getString("device_name", null) ?: "Android phone (${android.os.Build.MODEL ?: "device"})"
+
+    fun registered(ctx: Context): Boolean = sp(ctx).getBoolean("registered", false)
+
+    fun setRegistered(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean("registered", value).apply()
+    }
+
     fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean("enabled", false)
 
     fun setEnabled(ctx: Context, value: Boolean) {

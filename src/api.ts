@@ -7,10 +7,19 @@ export interface ServerSnapshot {
   gateway: { configured: boolean; mode: string };
   threads: MessageThread[];
   calls?: ServerCallRecord[];
+  paired?: boolean;
+  device?: { id: string; name: string; platform: string } | null;
   inbound?: { threadId: string; name: string; text: string; messageId: string };
   inboundCall?: { callId: string; phone: string; direction: string };
   sendError?: string | null;
   error?: string;
+}
+
+export interface PairResult {
+  ok: boolean;
+  token: string;
+  deviceId: string;
+  name: string;
 }
 
 export interface ThreadDraft {
@@ -58,12 +67,12 @@ export function setToken(token: string) {
     : `petros_token=; path=${cookiePath()}; max-age=0; SameSite=Strict${secure}`;
 }
 
-// Accepts ?code=<pair code> (or the older ?token=) once, stores it and removes it
-// from the URL so links can unlock the app without leaving the code in the address bar.
+// Accepts ?token=<session token> once, stores it and removes it from the URL so
+// links can unlock the app without leaving the session token in the address bar.
 export function consumeUrlToken() {
   try {
     const url = new URL(window.location.href);
-    const code = url.searchParams.get('code') || url.searchParams.get('token');
+    const code = url.searchParams.get('token') || url.searchParams.get('code');
     if (!code) return;
     setToken(code);
     url.searchParams.delete('code');
@@ -88,6 +97,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   state: () => call<ServerSnapshot>('state'),
+  pair: (code: string) =>
+    call<PairResult>('pair', { method: 'POST', body: JSON.stringify({ code }) }),
   send: (threadId: string, text: string, attachment?: MessageAttachment) =>
     call<ServerSnapshot>('send', {
       method: 'POST',

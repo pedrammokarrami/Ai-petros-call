@@ -20,7 +20,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -44,7 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -90,14 +89,34 @@ private fun PetrosCallScreen() {
     }
 
     var serverUrl by remember { mutableStateOf(Prefs.serverUrl(ctx)) }
-    var signingKey by remember { mutableStateOf(Prefs.signingKey(ctx)) }
     var message by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
 
     val listening = remember(revision) { Prefs.isListening(ctx) }
+    val registered = remember(revision) { Prefs.registered(ctx) }
     val events = remember(revision) { Prefs.events(ctx) }
     val pendingCount = events.count { it.status == "pending" }
     val lastResult = remember(revision) { Prefs.lastResult(ctx) }
+    val pairCode = remember(revision) { Pairing.codeFor(Prefs.deviceSecret(ctx)) }
+    val secondsLeft = remember(revision) { Pairing.secondsLeft() }
+
+    fun registerDevice(refresh: Boolean) {
+        if (testing && refresh) return
+        testing = refresh
+        scope.launch {
+            val ok = withContext(Dispatchers.IO) { Uploader.register(ctx.applicationContext) }
+            Prefs.setRegistered(ctx, ok)
+            testing = false
+            message = if (ok) "This phone is registered with the server" else "Could not register — check the server address"
+            revision++
+        }
+    }
+
+    LaunchedEffect(serverUrl) {
+        if (serverUrl.isNotBlank()) {
+            registerDevice(false)
+        }
+    }
 
     val smsGranted = remember(revision) { granted(ctx, Manifest.permission.RECEIVE_SMS) }
     val phoneGranted = remember(revision) { granted(ctx, Manifest.permission.READ_PHONE_STATE) }
@@ -128,30 +147,20 @@ private fun PetrosCallScreen() {
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
-            OutlinedTextField(
-                value = signingKey,
-                onValueChange = { signingKey = it.filter(Char::isDigit).take(6) },
-                label = { Text("Pair code (6 digits)") },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                modifier = Modifier.fillMaxWidth(),
-            )
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
                     onClick = {
                         Prefs.setServerUrl(ctx, serverUrl)
-                        Prefs.setSigningKey(ctx, signingKey)
                         message = "Settings saved"
                         revision++
+                        registerDevice(true)
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = Accent),
                 ) { Text("Save") }
                 OutlinedButton(
                     onClick = {
                         Prefs.setServerUrl(ctx, serverUrl)
-                        Prefs.setSigningKey(ctx, signingKey)
                         testing = true
                         message = "Testing…"
                         scope.launch {
@@ -166,6 +175,36 @@ private fun PetrosCallScreen() {
             if (message.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(message, color = Muted, fontSize = 12.5.sp)
+            }
+        }
+
+        Section(title = "Pair with the web app") {
+            Text(
+                "Type this code in the web app to link it with this phone.",
+                color = Muted,
+                fontSize = 12.5.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "${pairCode.take(3)} ${pairCode.takeLast(3)}",
+                color = Color.White,
+                fontSize = 44.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 6.sp,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "New code in ${secondsLeft}s · " + if (registered) "phone registered" else "not registered yet",
+                color = if (registered) Good else Muted,
+                fontSize = 12.5.sp,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = { registerDevice(true) }, enabled = !testing) {
+                Text(if (registered) "Register again" else "Register this phone")
             }
         }
 
@@ -209,7 +248,12 @@ private fun PetrosCallScreen() {
                     checked = listening,
                     onCheckedChange = { checked ->
                         Prefs.setEnabled(ctx, checked)
-                        if (checked) ListenerService.start(ctx) else ListenerService.stop(ctx)
+                        if (checked) {
+                            ListenerService.start(ctx)
+                            registerDevice(false)
+                        } else {
+                            ListenerService.stop(ctx)
+                        }
                         revision++
                     },
                 )

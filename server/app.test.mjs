@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createApp, createConfig } from './app.mjs';
+import { pairCode } from './pairing.mjs';
 
 function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `petros-call-${prefix}-`));
@@ -272,6 +273,102 @@ test('the 6-digit pair code unlocks the API and signs webhooks; wrong guesses ar
       body,
     });
     assert.equal(blockedWebhook.status, 429);
+  } finally {
+    await s.stop();
+  }
+});
+
+test('a phone pairs the web app with its rotating 6-digit code; each session sees only its own phone', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const signDevice = (secret, body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  const register = (deviceId, secret) =>
+    fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'Test phone' }),
+    });
+  const pair = (code) =>
+    fetch(`${s.base}/api/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code }),
+    });
+  try {
+    assert.equal((await fetch(`${s.base}/api/state`, { headers: { authorization: 'Bearer unknown-session' } })).status, 401);
+
+    const secret = 'a'.repeat(32);
+    assert.equal((await register('android-abc12345', secret)).status, 200);
+
+    // Events leave the phone signed with the phone's own secret.
+    const smsBody = JSON.stringify({
+      event: 'sms:received',
+      deviceId: 'android-abc12345',
+      payload: { messageId: 'pair-sms-1', sender: '+15551112222', message: 'hello from phone' },
+    });
+    const sms = await fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signDevice(secret, smsBody) },
+      body: smsBody,
+    });
+    assert.equal(sms.status, 200);
+    const callBody = JSON.stringify({
+      event: 'call:incoming',
+      deviceId: 'android-abc12345',
+      payload: { callId: 'pair-call-1', number: '+15551113333' },
+    });
+    const call = await fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signDevice(secret, callBody) },
+      body: callBody,
+    });
+    assert.equal(call.status, 200);
+
+    // A different phone pairs with its own code and cannot see the first phone's inbox.
+    const otherSecret = 'b'.repeat(32);
+    await register('android-zzz99999', otherSecret);
+    const otherPair = await (await pair(pairCode(otherSecret))).json();
+    assert.equal(otherPair.ok, true);
+    const otherState = await (
+      await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer ${otherPair.token}` } })
+    ).json();
+    assert.equal(otherState.threads.length, 0);
+    assert.equal(otherState.calls.length, 0);
+
+    // A wrong code is rejected.
+    assert.equal((await pair('000000')).status, 401);
+
+    // Typing the phone's live code pairs the web app with it.
+    const paired = await pair(pairCode(secret));
+    assert.equal(paired.status, 200);
+    const session = await paired.json();
+    assert.equal(session.deviceId, 'android-abc12345');
+
+    const state = await (
+      await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer ${session.token}` } })
+    ).json();
+    assert.equal(state.paired, true);
+    assert.equal(state.threads.length, 1);
+    assert.equal(state.threads[0].messages[0].text, 'hello from phone');
+    assert.equal(state.calls.length, 1);
+    assert.equal(state.calls[0].durationSec, 0);
+
+    const threadId = state.threads[0].id;
+    const foreign = await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${otherPair.token}` },
+      body: JSON.stringify({ threadId, text: 'not mine' }),
+    });
+    assert.equal(foreign.status, 404);
+    const mine = await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${session.token}` },
+      body: JSON.stringify({ threadId, text: 'reply from web' }),
+    });
+    assert.equal(mine.status, 200);
   } finally {
     await s.stop();
   }

@@ -2,10 +2,12 @@
 // Usage: npm run build && node tests/ui-smoke.mjs
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { chromium } from 'playwright';
+import { pairCode } from '../server/pairing.mjs';
 
 const port = Number(process.env.SMOKE_PORT || 8199);
 const base = `http://127.0.0.1:${port}`;
@@ -91,16 +93,42 @@ try {
   await page.getByText('Claire Dubois').first().waitFor({ timeout: 10000 });
   await page.screenshot({ path: path.join(shotsDir, 'phone-messages.png') });
 
-  // Locked server: the token-protected instance asks for the access token first.
+  // Paired server: a registered phone shows a rotating 6-digit code; typing it unlocks
+  // the web app and only that phone's messages and calls appear.
+  const lockedBase = `http://127.0.0.1:${port + 1}`;
+  const deviceSecret = 'smoke-device-secret-0123456789';
+  const deviceId = 'android-smoke01';
+  const registered = await fetch(`${lockedBase}/api/pair/register`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ deviceId, secret: deviceSecret, name: 'Smoke phone' }),
+  });
+  assert.equal(registered.status, 200);
+
   const lockedPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
   lockedPage.on('pageerror', (err) => errors.push(err.message));
-  await lockedPage.goto(`http://127.0.0.1:${port + 1}/`, { waitUntil: 'domcontentloaded' });
+  await lockedPage.goto(`${lockedBase}/`, { waitUntil: 'domcontentloaded' });
   await lockedPage.getByText('Relay is locked').waitFor({ timeout: 15000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-locked.png') });
-  await lockedPage.getByLabel('Pair code').fill('123456');
+  await lockedPage.getByLabel('Pair code').fill(pairCode(deviceSecret));
   await lockedPage.getByRole('button', { name: 'Unlock' }).click();
+
+  // The phone reports an incoming SMS, signed with its own secret.
+  const smsBody = JSON.stringify({
+    event: 'sms:received',
+    deviceId,
+    payload: { messageId: 'smoke-1', sender: '+15551230000', message: 'Paired message from the phone' },
+  });
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const signature = crypto.createHmac('sha256', deviceSecret).update(smsBody).update(timestamp).digest('hex');
+  const inbound = await fetch(`${lockedBase}/api/inbox`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-timestamp': timestamp, 'x-signature': signature },
+    body: smsBody,
+  });
+  assert.equal(inbound.status, 200);
   await lockedPage.getByRole('button', { name: /Messages/ }).first().click();
-  await lockedPage.getByText('Claire Dubois').first().waitFor({ timeout: 10000 });
+  await lockedPage.getByText('Paired message from the phone').first().waitFor({ timeout: 10000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-unlocked.png') });
 
   assert.deepEqual(errors, [], `console errors: ${errors.join(' | ')}`);

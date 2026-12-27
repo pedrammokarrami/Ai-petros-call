@@ -1,9 +1,8 @@
 import { useState } from 'react';
 import { KeyRound, Radio } from 'lucide-react';
-import { setToken } from '../api';
 
 interface UnlockScreenProps {
-  onUnlocked: () => void;
+  onUnlocked: (code: string) => Promise<void>;
   error?: string | null;
 }
 
@@ -18,9 +17,8 @@ export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
     const code = value.trim();
     if (code.length !== CODE_LENGTH || busy) return;
     setBusy(true);
-    setToken(code);
     try {
-      await onUnlocked();
+      await onUnlocked(code);
     } catch {
       /* the error message is rendered by the parent through the error prop */
     } finally {
@@ -42,7 +40,7 @@ export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
         <div className="space-y-1.5">
           <h1 className="font-display text-[20px] font-bold tracking-tight">Relay is locked</h1>
           <p className="text-[13.5px] text-[#636366] dark:text-[#AEAEB2] leading-snug">
-            Enter the 6-digit pair code shown for your Petros Call server. Your phone uses the same code.
+            Type the 6-digit code shown in the Petros Call Android app. It changes every minute.
           </p>
         </div>
 

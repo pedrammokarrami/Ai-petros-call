@@ -59,20 +59,23 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 
 ## Security
 
-- **6-digit pair code.** `PAIR_CODE` is one random number (for example `482913`) that pairs
-  the web app and the phone. It unlocks every `/api/*` call except `/api/health`,
-  `/api/apk` and `/api/inbox`: clients send `Authorization: Bearer <code>`,
-  `X-Petros-Code`, the `petros_token` cookie, or `?code=<code>` (links and the event stream).
-  The web app shows the unlock screen asking for the 6 digits; `…/petros-call/?code=482913`
-  opens straight into the app. Because six digits can be guessed, failed attempts are counted
-  per client and blocked (`AUTH_FAIL_LIMIT`, default 20 in `AUTH_FAIL_WINDOW_SEC`, default 300 s).
-- **Webhook signature.** The Android app signs every event with the same pair code:
-  `X-Signature = hex(HMAC-SHA256(code, rawBody + X-Timestamp))`, with `X-Timestamp` no older
-  than `WEBHOOK_MAX_AGE_SEC` (default 300 s). The `x-petros-secret` header with the same
-  value is accepted for SmsForwarder or curl. The older `API_TOKEN` / `WEBHOOK_SECRET`
-  variables still work when `PAIR_CODE` is empty.
+- **Phone-generated pairing code.** The Android app creates its own random device secret
+  and shows a 6-digit code derived from it that changes every 60 seconds
+  (`HMAC-SHA256(secret, "petros-pair:" + minute) % 1e6`, see `server/pairing.mjs` and
+  `Pairing.kt`). The phone registers its id and secret with `POST /api/pair/register`;
+  the web app sends the code to `POST /api/pair` and receives a session token for that
+  phone. Every API call then needs `Authorization: Bearer <session>` (or the `petros_token`
+  cookie, or `?token=<session>` for the event stream). A paired web app only sees the
+  conversations and calls of its own phone; `PAIR_CODE` still works as a master code for
+  scripts. Wrong guesses are counted per client and blocked (`AUTH_FAIL_LIMIT`, default 20
+  in `AUTH_FAIL_WINDOW_SEC`, default 300 s).
+- **Webhook signature.** The phone signs every event with its own secret:
+  `X-Signature = hex(HMAC-SHA256(deviceSecret, rawBody + X-Timestamp))`, with `X-Timestamp`
+  no older than `WEBHOOK_MAX_AGE_SEC` (default 300 s). The `x-petros-secret` header with
+  the same secret is accepted as well; the older shared `WEBHOOK_SECRET` still works when
+  a device has no secret.
 - **Demo purge.** Seeded demo threads are marked internally and removed once the gateway
-  is connected.
+  is connected; a paired session only ever sees its own phone's inbox.
 
 ## HTTP API
 
@@ -83,6 +86,8 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 | GET | `/api/events` | token | Server-Sent Events stream (`state` events) |
 | POST | `/api/send` | token | `{threadId, text, attachment?}` → store, send via `/3rdparty/v1/messages`; failures come back as `sendError` and status `Failed` |
 | GET | `/api/apk` | none | the latest Android APK (`petros-call.apk`, published to the server on deploy) |
+| POST | `/api/pair/register` | none | `{deviceId, secret, name?}` — the Android app registers itself for pairing |
+| POST | `/api/pair` | none | `{code}` — the 6-digit code shown on the phone → `{token, deviceId, name}` |
 | POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`), the Petros Call Android app's `call:incoming` / `call:ended` events, or a flat `{from, text}` |
 | POST | `/api/threads` | token | `{id?, name, phone, contactId?}` open or create a thread |
 | POST | `/api/threads/:id/read` · `/pin` | token | clear unread · toggle pin |

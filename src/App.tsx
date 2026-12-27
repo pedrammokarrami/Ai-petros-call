@@ -12,7 +12,7 @@ import type {
   ServerCallRecord,
 } from './types';
 import { INITIAL_CALL_LOGS, INITIAL_CONTACTS } from './data/mockData';
-import { api, ApiError, type ServerSnapshot } from './api';
+import { api, ApiError, setToken, type ServerSnapshot } from './api';
 import { findContactByPhone } from './utils/phoneLogic';
 import { DesktopSidebar, MobileBottomTabBar } from './components/Navigation';
 import { RecentsView } from './components/RecentsView';
@@ -423,8 +423,10 @@ export default function App() {
     }
   };
 
-  const handleUnlock = async () => {
+  const handleUnlock = async (code: string) => {
     try {
+      const pair = await api.pair(code);
+      setToken(pair.token);
       const snapshot = await api.state();
       setUnlockError(null);
       setLocked(false);
@@ -433,9 +435,11 @@ export default function App() {
       setReloadKey((k) => k + 1);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
-        setUnlockError('That code was not accepted. Check the 6 digits and try again.');
+        setUnlockError('That code is wrong or already expired. Read the fresh code on your phone.');
       } else if (err instanceof ApiError && err.status === 429) {
         setUnlockError('Too many wrong tries. Wait a few minutes and try again.');
+      } else if (err instanceof ApiError && err.status === 400) {
+        setUnlockError('Enter all 6 digits of the code shown on your phone.');
       } else {
         setUnlockError('Server unreachable. Try again in a moment.');
       }

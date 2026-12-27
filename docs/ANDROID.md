@@ -12,10 +12,12 @@
   نصب کن و نصب از منابع ناشناس را برای فایل‌منیجر اجازه بده.
 - **تنظیمات اپ:**
   1. در بخش Server آدرس سرور را بگذار: `https://aipetros.xyz/petros-call/`
-  2. در فیلد **Pair code (6 digits)** همان کد ۶ رقمی سرور (`PAIR_CODE`) را وارد کن
-     (از `/opt/petros-call/credentials.txt`، Artifact `petros-call-credentials` یا انتهای
-     لاگ ران استقرار).
-  3. دکمهٔ **Save** و بعد **Test connection**؛ باید «Server reachable» را ببینی.
+  2. دکمهٔ **Save** را بزن؛ اپ خودش را با شناسه و کلید دستگاه روی سرور ثبت می‌کند
+     (وضعیت باید «phone registered» شود) و **Test connection** باید «Server reachable» بدهد.
+- **جفت‌کردن با وب:** در بخش **Pair with the web app** یک کد ۶ رقمی با ثانیه‌شمار دیده
+  می‌شود که **هر ۶۰ ثانیه عوض می‌شود**. همین کد را در صفحهٔ قفل اپ وب
+  (`https://aipetros.xyz/petros-call`) وارد کن تا وب با همین گوشی pair شود. بعد از آن فقط
+  پیامک‌ها و تماس‌های همین گوشی در وب نمایش داده می‌شوند.
 - **مجوزها:** دکمهٔ **Grant permissions** را بزن (SMS، Phone state، Call log، اعلان‌ها).
 - **روشن‌کردن ارسال:** سوییچ **Send SMS and calls to the server** را روشن کن؛ سرویس
   Foreground با نوتیفیکیشن «Listening for incoming SMS and calls» اجرا می‌شود و هر رخداد
@@ -24,7 +26,16 @@
   دیده می‌شود.
 - در سرور، پیامک‌ها در تب Messages و تماس‌ها در تب Recents اپ وب ظاهر می‌شوند.
 
-قالب رخدادهای ارسالی (همه با `X-Signature = hex(HMAC-SHA256(pairCode, rawBody + X-Timestamp))`):
+الگوریتم کد جفت‌سازی (در `Pairing.kt` و `server/pairing.mjs` یکی است):
+
+```
+counter = floor(unixSeconds / 60)
+code    = str(HMAC-SHA256(deviceSecret, "petros-pair:" + counter)[0..4] as uint32 mod 1e6).padStart(6, "0")
+```
+
+سرور کد دقیقهٔ جاری و یک دقیقهٔ قبل/بعد را می‌پذیرد تا اختلاف ساعت گوشی مشکلی نسازد.
+
+قالب رخدادهای ارسالی (همه با `X-Signature = hex(HMAC-SHA256(deviceSecret, rawBody + X-Timestamp))`):
 
 ```json
 {"event":"sms:received","deviceId":"android-…","payload":{"messageId":"…","sender":"+98…","message":"…","receivedAt":"…"}}
@@ -72,17 +83,16 @@ Authorization: Basic <user:pass>   یا   Bearer <JWT از /3rdparty/v1/auth/tok
 
 - URL: `https://aipetros.xyz/petros-call/api/inbox`
 - Event: `sms:received`
-- **Signing key**: همان کد ۶ رقمی سرور (`PAIR_CODE`).
+- **Signing key**: هر کدی که سرور دارد (مثلاً `PAIR_CODE`)؛ این اپ جایگزینِ SMS Gateway است.
 
 اپ بدنه را این‌طور امضا می‌کند و سرور دقیقاً همین را بررسی می‌کند:
 
 ```
 X-Timestamp: <unix seconds>
-X-Signature: hex(HMAC-SHA256(pairCode, rawBody + X-Timestamp))
+X-Signature: hex(HMAC-SHA256(secret, rawBody + X-Timestamp))
 ```
 
-اگر Signing key خالی بماند، درخواست‌ها ۴۰۱ می‌شوند. برای SmsForwarder یا تست دستی می‌توانی
-به‌جای امضا هدر `x-petros-secret: <PAIR_CODE>` بفرستی.
+برای SmsForwarder یا تست دستی می‌توانی به‌جای امضا هدر `x-petros-secret: <PAIR_CODE>` بفرستی.
 
 نمونهٔ بدنهٔ ارسالی اپ:
 

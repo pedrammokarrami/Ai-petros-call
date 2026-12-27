@@ -39,7 +39,7 @@ object Uploader {
         val target = inboxUrl(Prefs.serverUrl(ctx))
         if (target.isEmpty()) return -1
         val timestamp = (System.currentTimeMillis() / 1000).toString()
-        val secret = Prefs.signingKey(ctx)
+        val secret = Prefs.deviceSecret(ctx)
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL(target).openConnection() as HttpURLConnection).apply {
@@ -49,15 +49,44 @@ object Uploader {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
                 setRequestProperty("X-Timestamp", timestamp)
-                if (secret.isNotEmpty()) {
-                    setRequestProperty("X-Signature", sign(secret, body, timestamp))
-                    setRequestProperty("x-petros-secret", secret)
-                }
+                setRequestProperty("X-Signature", sign(secret, body, timestamp))
+                setRequestProperty("x-petros-secret", secret)
             }
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
             connection.responseCode
         } catch (_: Exception) {
             -1
+        } finally {
+            connection?.disconnect()
+        }
+    }
+
+    /**
+     * Tells the server about this phone (id + secret) so that the rotating 6-digit code
+     * can be checked when the user types it in the web app.
+     */
+    fun register(ctx: Context): Boolean {
+        val root = base(Prefs.serverUrl(ctx))
+        if (root.isEmpty()) return false
+        val payload = JSONObject()
+            .put("deviceId", Prefs.deviceId(ctx))
+            .put("secret", Prefs.deviceSecret(ctx))
+            .put("name", Prefs.deviceName(ctx))
+            .put("platform", "android")
+            .toString()
+        var connection: HttpURLConnection? = null
+        return try {
+            connection = (URL("$root/api/pair/register").openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = 8000
+                readTimeout = 10000
+                doOutput = true
+                setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            }
+            connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            connection.responseCode in 200..299
+        } catch (_: Exception) {
+            false
         } finally {
             connection?.disconnect()
         }

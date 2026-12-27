@@ -34,6 +34,10 @@ class ListenerService : Service() {
         registerCallReceiver()
         scope.launch {
             while (isActive) {
+                if (!Prefs.registered(applicationContext)) {
+                    val ok = runCatching { Uploader.register(applicationContext) }.getOrDefault(false)
+                    if (ok) Prefs.setRegistered(applicationContext, true)
+                }
                 runCatching { Uploader.flush(applicationContext) }
                 delay(2000)
             }

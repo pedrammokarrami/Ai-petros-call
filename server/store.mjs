@@ -39,12 +39,14 @@ export function createStore({ dataDir, seed, logger = console }) {
           ? structuredClone(seed.threads).map((t) => ({ ...t, seeded: true }))
           : [],
         devices: [],
+        sessions: [],
         seeded: Array.isArray(seed?.threads) && seed.threads.length > 0,
         createdAt: new Date().toISOString(),
       };
       save();
     }
     if (!Array.isArray(state.devices)) state.devices = [];
+    if (!Array.isArray(state.sessions)) state.sessions = [];
     if (!Array.isArray(state.calls)) state.calls = [];
     return state;
   }
@@ -67,31 +69,35 @@ export function createStore({ dataDir, seed, logger = console }) {
     fs.renameSync(tmp, file);
   }
 
-  function listThreads() {
-    return load().threads;
+  // A paired web session only sees the conversations and calls of its own device.
+  function listThreads({ deviceId } = {}) {
+    const threads = load().threads;
+    if (!deviceId) return threads;
+    return threads.filter((t) => t.deviceId === deviceId);
   }
 
   function getThread(id) {
     return load().threads.find((t) => t.id === id);
   }
 
-  function findThreadByPhone(phone) {
+  function findThreadByPhone(phone, deviceId) {
     return load()
-      .threads.filter((t) => samePhone(t.phone, phone))
+      .threads.filter((t) => samePhone(t.phone, phone) && (!deviceId || t.deviceId === deviceId))
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))[0];
   }
 
-  function openThread({ id, name, phone, contactId }) {
+  function openThread({ id, name, phone, contactId, deviceId }) {
     const existing = load().threads.find(
       (t) =>
         (id && t.id === id) ||
-        (contactId && t.contactId === contactId) ||
-        (phone && samePhone(t.phone, phone)),
+        (phone && samePhone(t.phone, phone) && (!deviceId || t.deviceId === deviceId)) ||
+        (!deviceId && contactId && t.contactId === contactId),
     );
     if (existing) return existing;
     const thread = {
       id: id || `th-${randomUUID().slice(0, 8)}`,
       contactId,
+      deviceId,
       name: name || phone || 'Unknown',
       phone: phone || '',
       pinned: false,
@@ -160,7 +166,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     return true;
   }
 
-  function registerDevice({ token, platform, sandbox }) {
+  function registerDevice({ token, platform, sandbox, secret, name }) {
     if (!token) return null;
     const devices = load().devices;
     const existing = devices.find((d) => d.token === token);
@@ -168,6 +174,8 @@ export function createStore({ dataDir, seed, logger = console }) {
       Object.assign(existing, {
         platform: platform || existing.platform,
         ...(typeof sandbox === 'boolean' ? { sandbox } : {}),
+        ...(secret ? { secret } : {}),
+        ...(name ? { name } : {}),
         seenAt: new Date().toISOString(),
       });
     } else {
@@ -175,6 +183,8 @@ export function createStore({ dataDir, seed, logger = console }) {
         token,
         platform: platform || 'ios',
         sandbox: Boolean(sandbox),
+        ...(secret ? { secret } : {}),
+        ...(name ? { name } : {}),
         seenAt: new Date().toISOString(),
       });
     }
@@ -186,18 +196,48 @@ export function createStore({ dataDir, seed, logger = console }) {
     return load().devices;
   }
 
-  function listCalls() {
-    return load().calls;
+  function getDevice(token) {
+    return load().devices.find((d) => d.token === token) || null;
+  }
+
+  // ---- paired web sessions --------------------------------------------------
+
+  function createSession(deviceId, name) {
+    const s = load();
+    const now = Date.now();
+    const maxAgeMs = 90 * 24 * 3600 * 1000;
+    s.sessions = s.sessions.filter((session) => now - Date.parse(session.createdAt) < maxAgeMs);
+    const session = {
+      token: randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, ''),
+      deviceId,
+      name: name || '',
+      createdAt: new Date(now).toISOString(),
+    };
+    s.sessions.push(session);
+    save();
+    return session;
+  }
+
+  function getSession(token) {
+    if (!token) return null;
+    return load().sessions.find((session) => session.token === token) || null;
+  }
+
+  function listCalls({ deviceId } = {}) {
+    const calls = load().calls;
+    if (!deviceId) return calls;
+    return calls.filter((c) => c.deviceId === deviceId);
   }
 
   // Incoming calls reported by the Android app: a "call:incoming" event opens the
   // record and a "call:ended" event closes it as answered or missed.
-  function recordCall({ callId, phone, name, startedAt, endedAt, answered, durationSec }) {
+  function recordCall({ callId, phone, name, startedAt, endedAt, answered, durationSec, deviceId }) {
     const s = load();
     let entry = callId ? s.calls.find((c) => c.id === callId) : null;
     if (!entry) {
       entry = {
         id: callId || `call-${randomUUID().slice(0, 8)}`,
+        deviceId,
         phone: phone || 'unknown',
         name: name || phone || 'unknown',
         startedAt: startedAt || new Date().toISOString(),
@@ -206,8 +246,9 @@ export function createStore({ dataDir, seed, logger = console }) {
         durationSec: 0,
       };
       s.calls.unshift(entry);
-    } else if (name) {
-      entry.name = name;
+    } else {
+      if (name) entry.name = name;
+      if (deviceId && !entry.deviceId) entry.deviceId = deviceId;
     }
     if (endedAt !== undefined || answered !== undefined || durationSec !== undefined) {
       entry.endedAt = endedAt || new Date().toISOString();
@@ -254,6 +295,9 @@ export function createStore({ dataDir, seed, logger = console }) {
     registerDevice,
     updateDevice,
     listDevices,
+    getDevice,
+    createSession,
+    getSession,
     listCalls,
     recordCall,
     deleteCall,
