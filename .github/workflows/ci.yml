@@ -56,8 +56,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
+      - uses: actions/setup-node@v4        with:
           node-version: '24'
 
       - name: Install dependencies and build
@@ -80,3 +79,44 @@ jobs:
           name: ui-screenshots
           path: tests/screenshots/
           if-no-files-found: warn
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build the container image
+        run: docker build -t petros-call:ci .
+
+      - name: Container smoke test (health, page, inbound webhook)
+        run: |
+          set -euo pipefail
+          docker run -d --name petros-call-ci -p 127.0.0.1:8196:8080 petros-call:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8196/api/health; then break; fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8196/api/health | grep -q 'petros-call'
+          curl -fsS http://127.0.0.1:8196/ | grep -q '<div id="root">'
+          curl -fsS -X POST http://127.0.0.1:8196/api/inbox \
+            -H 'content-type: application/json' \
+            -d '{"event":"sms:received","payload":{"sender":"+15550123","message":"container probe"}}' \
+            | grep -q '"ok":true'
+          curl -fsS http://127.0.0.1:8196/api/state | grep -q 'container probe'
+          echo 'container smoke PASS'
+          docker logs petros-call-ci
+          docker rm -f petros-call-ci
+
+      - name: Explain a failed image build
+        if: failure()
+        run: |
+          docker run --rm -v "$PWD":/src -w /src node:24-slim bash -lc '
+            npm install --include=dev --no-audit --no-fund >/dev/null 2>&1
+            node --input-type=module -e "
+              import { build } from \"vite\";
+              try { await build(); } catch (err) {
+                console.error(err);
+                console.error(JSON.stringify(err.errors ?? String(err), (_k, v) => (typeof v === \"bigint\" ? String(v) : v), 2));
+                process.exit(1);
+              }
+            "' || true

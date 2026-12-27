@@ -256,23 +256,26 @@ test('send forwards the SMS to the Android gateway API and records the status', 
 });
 
 test('thread mutations: pin, read, delete and device registration', async () => {
-  const s = await startServer({
-    seed: {
-      threads: [
-        {
-          id: 'th-1',
-          name: 'Elena Rostova',
-          phone: '+1 (415) 555-0142',
-          pinned: false,
-          unreadCount: 3,
-          lastTimestamp: '3:16 PM',
-          routeMode: 'server-routed',
-          messages: [{ id: 'm-1', sender: 'them', text: 'Ping', timestamp: '3:16 PM' }],
-        },
-      ],
-      contacts: [],
+  const s = await startServer(
+    {},
+    {
+      seed: {
+        threads: [
+          {
+            id: 'th-1',
+            name: 'Elena Rostova',
+            phone: '+1 (415) 555-0142',
+            pinned: false,
+            unreadCount: 3,
+            lastTimestamp: '3:16 PM',
+            routeMode: 'server-routed',
+            messages: [{ id: 'm-1', sender: 'them', text: 'Ping', timestamp: '3:16 PM' }],
+          },
+        ],
+        contacts: [],
+      },
     },
-  });
+  );
   try {
     const pinned = await (
       await fetch(`${s.base}/api/threads/th-1/pin`, { method: 'POST' })
