@@ -10,11 +10,8 @@ import type {
   MessageThread,
   RouteMode,
 } from './types';
-import {
-  INITIAL_CALL_LOGS,
-  INITIAL_CONTACTS,
-  INITIAL_THREADS,
-} from './data/mockData';
+import { INITIAL_CALL_LOGS, INITIAL_CONTACTS } from './data/mockData';
+import { api, type ServerSnapshot } from './api';
 import { findContactByPhone } from './utils/phoneLogic';
 import { DesktopSidebar, MobileBottomTabBar } from './components/Navigation';
 import { RecentsView } from './components/RecentsView';
@@ -30,11 +27,10 @@ export default function App() {
 
   const [contacts, setContacts] = useState<Contact[]>(INITIAL_CONTACTS);
   const [callLogs, setCallLogs] = useState<CallLogItem[]>(INITIAL_CALL_LOGS);
-  const [threads, setThreads] = useState<MessageThread[]>(INITIAL_THREADS);
+  const [threads, setThreads] = useState<MessageThread[]>([]);
+  const [demoMode, setDemoMode] = useState(true);
 
-  const [activeThreadId, setActiveThreadId] = useState<string | null>(
-    INITIAL_THREADS[0]?.id ?? null,
-  );
+  const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(
     INITIAL_CONTACTS[0]?.id ?? null,
   );
@@ -54,6 +50,57 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    let cancelled = false;
+    let wasOnline = true;
+
+    const applySnapshot = (snapshot: ServerSnapshot) => {
+      if (cancelled || !Array.isArray(snapshot.threads)) return;
+      setThreads(snapshot.threads);
+      setDemoMode(Boolean(snapshot.demo));
+      setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
+      if (snapshot.inbound) {
+        const { threadId, name, text } = snapshot.inbound;
+        setTypingThreadIds((curr) => ({ ...curr, [threadId]: false }));
+        if (typeof document !== 'undefined' && document.hidden) {
+          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+            new Notification(name, { body: text });
+          }
+        }
+        showToast(`New message from ${name}`);
+      }
+    };
+
+    const handleStatus = (isOnline: boolean) => {
+      if (cancelled || isOnline === wasOnline) return;
+      wasOnline = isOnline;
+      showToast(isOnline ? 'Reconnected to Petros Call' : 'Server unreachable — retrying…');
+    };
+
+    api
+      .state()
+      .then(applySnapshot)
+      .catch(() => handleStatus(false));
+
+    const unsubscribe = api.subscribe(applySnapshot, handleStatus);
+    const poll = window.setInterval(() => {
+      api
+        .state()
+        .then((snapshot) => {
+          applySnapshot(snapshot);
+          handleStatus(true);
+        })
+        .catch(() => handleStatus(false));
+    }, 5000);
+
+    return () => {
+      cancelled = true;
+      unsubscribe();
+      window.clearInterval(poll);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -181,6 +228,7 @@ export default function App() {
         prev.map((t) => (t.id === existing.id ? { ...t, unreadCount: 0 } : t)),
       );
       setActiveThreadId(existing.id);
+      api.markRead(existing.id).catch(() => undefined);
       return existing.id;
     }
 
@@ -198,6 +246,10 @@ export default function App() {
     };
     setThreads((prev) => [newThread, ...prev]);
     setActiveThreadId(newId);
+    api
+      .openThread({ id: newId, name, phone, contactId })
+      .then((snapshot) => setThreads(snapshot.threads))
+      .catch(() => showToast('Could not create the conversation'));
     return newId;
   };
 
@@ -220,6 +272,7 @@ export default function App() {
     setThreads((prev) =>
       prev.map((t) => (t.id === threadId ? { ...t, unreadCount: 0 } : t)),
     );
+    api.markRead(threadId).catch(() => undefined);
   };
 
   const handleSendMessage = (
@@ -247,7 +300,7 @@ export default function App() {
                   sender: 'me',
                   text,
                   timestamp: nowLabel,
-                  status: t.routeMode === 'server-routed' ? 'Server-Routed' : 'Delivered',
+                  status: 'Sending',
                   attachment,
                 },
               ],
@@ -256,40 +309,20 @@ export default function App() {
       ),
     );
 
-    const t1 = window.setTimeout(() => {
-      setTypingThreadIds((curr) => ({ ...curr, [threadId]: true }));
-    }, 550);
+    if (demoMode) {
+      const t1 = window.setTimeout(() => {
+        setTypingThreadIds((curr) => ({ ...curr, [threadId]: true }));
+      }, 550);
+      const t2 = window.setTimeout(() => {
+        setTypingThreadIds((curr) => ({ ...curr, [threadId]: false }));
+      }, 2300);
+      timeoutsRef.current.push(t1, t2);
+    }
 
-    const t2 = window.setTimeout(() => {
-      setTypingThreadIds((curr) => ({ ...curr, [threadId]: false }));
-      const replyTime = new Date().toLocaleTimeString([], {
-        hour: 'numeric',
-        minute: '2-digit',
-      });
-      setThreads((prev) =>
-        prev.map((t) =>
-          t.id === threadId
-            ? {
-                ...t,
-                lastTimestamp: replyTime,
-                messages: [
-                  ...t.messages.map((m) =>
-                    m.id === msgId ? { ...m, status: 'Read' as const } : m,
-                  ),
-                  {
-                    id: `m-reply-${Date.now()}`,
-                    sender: 'them',
-                    text: 'Got it — sounds good! Talk shortly.',
-                    timestamp: replyTime,
-                  },
-                ],
-              }
-            : t,
-        ),
-      );
-    }, 1800);
-
-    timeoutsRef.current.push(t1, t2);
+    api
+      .send(threadId, text, attachment)
+      .then((snapshot) => setThreads(snapshot.threads))
+      .catch(() => showToast('Message not sent — server unreachable'));
   };
 
   const handleQuickMessageFromCall = (replyText: string) => {
@@ -419,14 +452,22 @@ export default function App() {
               activeThreadId={activeThreadId}
               onSelectThread={handleSelectThread}
               onSendMessage={handleSendMessage}
-              onTogglePin={(id) =>
+              onTogglePin={(id) => {
                 setThreads((prev) =>
                   prev.map((t) => (t.id === id ? { ...t, pinned: !t.pinned } : t)),
-                )
-              }
+                );
+                api
+                  .togglePin(id)
+                  .then((snapshot) => setThreads(snapshot.threads))
+                  .catch(() => showToast('Could not update the pin'));
+              }}
               onDeleteThread={(id) => {
                 setThreads((prev) => prev.filter((t) => t.id !== id));
                 if (activeThreadId === id) setActiveThreadId(null);
+                api
+                  .deleteThread(id)
+                  .then((snapshot) => setThreads(snapshot.threads))
+                  .catch(() => showToast('Could not delete the conversation'));
               }}
               onStartNewThread={openOrCreateThread}
               onCall={startCall}

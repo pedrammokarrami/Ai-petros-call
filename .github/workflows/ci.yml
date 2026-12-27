@@ -1,0 +1,82 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  unit-and-server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Unit and server tests
+        run: npm test
+
+      - name: Production build
+        run: npm run build
+
+      - name: Smoke test the built server (inbox -> state -> send)
+        run: |
+          set -euo pipefail
+          export DATA_DIR="$(mktemp -d)"
+          export PORT=8197
+          node server/index.mjs &
+          SERVER_PID=$!
+          trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
+          for i in $(seq 1 30); do
+            curl -fsS "http://127.0.0.1:$PORT/api/health" && break
+            sleep 0.5
+          done
+          curl -fsS "http://127.0.0.1:$PORT/" | grep -q '<div id="root">'
+          curl -fsS -X POST "http://127.0.0.1:$PORT/api/inbox" \
+            -H 'content-type: application/json' \
+            -d '{"event":"sms:received","payload":{"messageId":"ci-1","sender":"+15550001111","message":"CI inbound"}}' | grep -q '"ok":true'
+          curl -fsS "http://127.0.0.1:$PORT/api/state" | tee /tmp/state.json | grep -q 'CI inbound'
+          python3 - <<'PY'
+          import json
+          state = json.load(open('/tmp/state.json'))
+          thread = state['threads'][0]
+          print('thread:', thread['name'], '| unread:', thread['unreadCount'])
+          print('gateway:', state['gateway'])
+          PY
+          echo 'server smoke PASS'
+
+  ui-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install dependencies and build
+        run: |
+          npm install --no-audit --no-fund
+          npm run build
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Run the browser smoke test
+        run: node tests/ui-smoke.mjs
+
+      - name: Keep UI screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-screenshots
+          path: tests/screenshots/
+          if-no-files-found: warn

@@ -8,7 +8,7 @@ import {
   sortAndFilterThreads,
   groupContactsByLetter,
   getInitials,
-} from './phoneLogic';
+} from './phoneLogic.ts';
 import type { CallLogItem, Contact, MessageThread } from '../types';
 
 const sampleContacts: Contact[] = [

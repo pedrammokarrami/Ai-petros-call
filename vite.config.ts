@@ -6,6 +6,8 @@ import {defineConfig} from 'vite';
 
 export default defineConfig(() => {
   return {
+    // Relative base so the same build is served from "/" and from "/petros-call/".
+    base: './',
     plugins: [
       react(),
       tailwindcss(),
