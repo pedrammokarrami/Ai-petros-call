@@ -11,13 +11,14 @@ import type {
   RouteMode,
 } from './types';
 import { INITIAL_CALL_LOGS, INITIAL_CONTACTS } from './data/mockData';
-import { api, type ServerSnapshot } from './api';
+import { api, ApiError, type ServerSnapshot } from './api';
 import { findContactByPhone } from './utils/phoneLogic';
 import { DesktopSidebar, MobileBottomTabBar } from './components/Navigation';
 import { RecentsView } from './components/RecentsView';
 import { MessagesView } from './components/MessagesView';
 import { ContactsView } from './components/ContactsView';
 import { KeypadView } from './components/KeypadView';
+import { UnlockScreen } from './components/UnlockScreen';
 import { ActiveCallOverlay, IncomingCallOverlay } from './components/CallOverlays';
 
 export default function App() {
@@ -29,6 +30,9 @@ export default function App() {
   const [callLogs, setCallLogs] = useState<CallLogItem[]>(INITIAL_CALL_LOGS);
   const [threads, setThreads] = useState<MessageThread[]>([]);
   const [demoMode, setDemoMode] = useState(true);
+  const [locked, setLocked] = useState<boolean | null>(null);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [reloadKey, setReloadKey] = useState(0);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(
@@ -44,6 +48,7 @@ export default function App() {
   const [incomingCall, setIncomingCall] = useState<IncomingCallState | null>(null);
   const [typingThreadIds, setTypingThreadIds] = useState<Record<string, boolean>>({});
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const isLocked = locked === true;
 
   const timeoutsRef = useRef<number[]>([]);
 
@@ -52,14 +57,19 @@ export default function App() {
   }, [darkMode]);
 
   useEffect(() => {
+    if (isLocked) return undefined;
     let cancelled = false;
     let wasOnline = true;
 
     const applySnapshot = (snapshot: ServerSnapshot) => {
       if (cancelled || !Array.isArray(snapshot.threads)) return;
+      setLocked(false);
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
       setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
+      if (snapshot.sendError) {
+        showToast(`SMS not sent: ${snapshot.sendError}`);
+      }
       if (snapshot.inbound) {
         const { threadId, name, text } = snapshot.inbound;
         setTypingThreadIds((curr) => ({ ...curr, [threadId]: false }));
@@ -78,11 +88,31 @@ export default function App() {
       showToast(isOnline ? 'Reconnected to Petros Call' : 'Server unreachable — retrying…');
     };
 
+    const handleError = (err: unknown) => {
+      if (cancelled) return;
+      if (err instanceof ApiError && err.status === 401) {
+        setLocked(true);
+        return;
+      }
+      handleStatus(false);
+    };
+
+    // A 401 inside the poll must not kick an unlocked screen back to the lock page.
+    const handleErrorSoft = (err: unknown) => {
+      if (cancelled) return;
+      handleStatus(false);
+      void err;
+    };
+
     api
       .state()
-      .then(applySnapshot)
-      .catch(() => handleStatus(false));
+      .then((snapshot) => {
+        applySnapshot(snapshot);
+        handleStatus(true);
+      })
+      .catch(handleError);
 
+    if (cancelled) return undefined;
     const unsubscribe = api.subscribe(applySnapshot, handleStatus);
     const poll = window.setInterval(() => {
       api
@@ -91,7 +121,7 @@ export default function App() {
           applySnapshot(snapshot);
           handleStatus(true);
         })
-        .catch(() => handleStatus(false));
+        .catch(handleErrorSoft);
     }, 5000);
 
     return () => {
@@ -100,7 +130,7 @@ export default function App() {
       window.clearInterval(poll);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isLocked, reloadKey]);
 
   useEffect(() => {
     return () => {
@@ -349,6 +379,39 @@ export default function App() {
       setSearchFocusToken((n) => n + 1);
     }
   };
+
+  const handleUnlock = async () => {
+    try {
+      const snapshot = await api.state();
+      setUnlockError(null);
+      setLocked(false);
+      setThreads(snapshot.threads);
+      setDemoMode(Boolean(snapshot.demo));
+      setReloadKey((k) => k + 1);
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) {
+        setUnlockError('That token was not accepted. Check it and try again.');
+      } else {
+        setUnlockError('Server unreachable. Try again in a moment.');
+      }
+      throw err;
+    }
+  };
+
+  if (locked === true) {
+    return <UnlockScreen onUnlocked={handleUnlock} error={unlockError} />;
+  }
+
+  if (locked === null) {
+    return (
+      <div className="h-dvh w-screen flex items-center justify-center bg-gradient-to-br from-[#ECEFF6] via-[#F2F3F8] to-[#E6ECF5] dark:from-[#06070A] dark:via-[#0B0C10] dark:to-[#11131A]">
+        <div className="liquid-glass h-11 px-5 rounded-full flex items-center gap-2 text-[14px] font-semibold text-[#1C1C1E] dark:text-[#F2F2F7]">
+          <Radio className="w-4 h-4 text-[#007AFF] dark:text-[#0A84FF]" aria-hidden="true" />
+          Relay
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-dvh w-screen overflow-hidden flex flex-col md:flex-row bg-gradient-to-br from-[#ECEFF6] via-[#F2F3F8] to-[#E6ECF5] dark:from-[#06070A] dark:via-[#0B0C10] dark:to-[#11131A] text-[#1C1C1E] dark:text-[#F2F2F7]">

@@ -12,13 +12,14 @@ function tempDir(prefix) {
   return fs.mkdtempSync(path.join(os.tmpdir(), `petros-call-${prefix}-`));
 }
 
-async function startServer(env = {}, { seed } = {}) {
+async function startServer(env = {}, { seed, apnsSender } = {}) {
   const dataDir = tempDir('data');
   const config = createConfig({ DATA_DIR: dataDir, TZ_NAME: 'UTC', ...env });
   const app = createApp({
     config,
     seed: seed ?? { threads: [], contacts: [{ id: 'c1', name: 'Elena Rostova', phone: '+1 (415) 555-0142' }] },
     contacts: seed?.contacts ?? [{ id: 'c1', name: 'Elena Rostova', phone: '+1 (415) 555-0142' }],
+    apnsSender,
     logger: { log() {}, warn() {}, error() {} },
   });
   await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
@@ -40,6 +41,26 @@ async function json(res) {
   return { status: res.status, body };
 }
 
+function sign(secret, body, timestamp = Math.floor(Date.now() / 1000)) {
+  const signature = crypto
+    .createHmac('sha256', secret)
+    .update(body)
+    .update(String(timestamp))
+    .digest('hex');
+  return { timestamp: String(timestamp), signature };
+}
+
+const SEEDED_THREAD = {
+  id: 'th-seed',
+  name: 'Elena Rostova',
+  phone: '+1 (415) 555-0142',
+  pinned: true,
+  unreadCount: 1,
+  lastTimestamp: '3:16 PM',
+  routeMode: 'server-routed',
+  messages: [{ id: 'm-1', sender: 'them', text: 'Seeded demo message', timestamp: '3:16 PM' }],
+};
+
 test('health and state start empty and report demo mode', async () => {
   const s = await startServer();
   try {
@@ -47,6 +68,7 @@ test('health and state start empty and report demo mode', async () => {
     assert.equal(health.status, 200);
     assert.equal(health.body.service, 'petros-call');
     assert.equal(health.body.gateway.configured, false);
+    assert.equal(health.body.threads, undefined, 'public health must not leak message counts');
 
     const state = await json(await fetch(`${s.base}/api/state`));
     assert.equal(state.body.demo, true);
@@ -90,7 +112,6 @@ test('inbound sms:received webhook creates the thread and unread message', async
     assert.equal(thread.messages[0].sender, 'them');
     assert.equal(thread.messages[0].text, 'Hello from the Android gateway');
 
-    // A second message from the same number reuses the thread.
     const second = { ...payload, payload: { ...payload.payload, messageId: 'gw-43', message: 'Second' } };
     await fetch(`${s.base}/api/inbox`, {
       method: 'POST',
@@ -102,7 +123,6 @@ test('inbound sms:received webhook creates the thread and unread message', async
     assert.equal(after.threads[0].messages.length, 2);
     assert.equal(after.threads[0].unreadCount, 2);
 
-    // Non SMS events are ignored.
     const ignored = await fetch(`${s.base}/api/inbox`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -131,31 +151,85 @@ test('inbox accepts the flat SmsForwarder-style body', async () => {
   }
 });
 
-test('webhook secret is enforced with the header or an HMAC signature', async () => {
+test('webhook signature follows SMS Gateway: X-Signature = HMAC(rawBody + X-Timestamp)', async () => {
   const s = await startServer({ WEBHOOK_SECRET: 's3cret' });
   try {
     const body = JSON.stringify({ event: 'sms:received', payload: { sender: '+15550001', message: 'hi' } });
-    const denied = await fetch(`${s.base}/api/inbox`, {
+    const post = (headers) =>
+      fetch(`${s.base}/api/inbox`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body,
+      });
+
+    assert.equal((await post({})).status, 401, 'unsigned request is rejected');
+    assert.equal(
+      (await post({ 'x-signature': crypto.createHmac('sha256', 's3cret').update(body).digest('hex') })).status,
+      401,
+      'a signature without the timestamp header is not valid',
+    );
+
+    const valid = sign('s3cret', body);
+    assert.equal(
+      (await post({ 'x-signature': valid.signature, 'x-timestamp': valid.timestamp })).status,
+      200,
+      'the official signed request is accepted',
+    );
+
+    const stale = sign('s3cret', body, Math.floor(Date.now() / 1000) - 3600);
+    assert.equal(
+      (await post({ 'x-signature': stale.signature, 'x-timestamp': stale.timestamp })).status,
+      401,
+      'an old timestamp is rejected (replay protection)',
+    );
+
+    const wrong = sign('other', body);
+    assert.equal((await post({ 'x-signature': wrong.signature, 'x-timestamp': wrong.timestamp })).status, 401);
+
+    assert.equal((await post({ 'x-petros-secret': 's3cret' })).status, 200, 'manual forwarders can use the header');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('API token protects state, send, threads and devices', async () => {
+  const s = await startServer({ API_TOKEN: 'tok_123' }, { seed: { threads: [SEEDED_THREAD], contacts: [] } });
+  try {
+    assert.equal((await fetch(`${s.base}/api/state`)).status, 401);
+    assert.equal((await fetch(`${s.base}/api/health`)).status, 200, 'health stays public');
+    assert.equal(
+      (await fetch(`${s.base}/api/send`, { method: 'POST', body: JSON.stringify({ threadId: 'th-seed', text: 'x' }) })).status,
+      401,
+    );
+    assert.equal(
+      (await fetch(`${s.base}/api/devices`, { method: 'POST', body: JSON.stringify({ token: 't' }) })).status,
+      401,
+    );
+    assert.equal((await fetch(`${s.base}/api/threads/th-seed`, { method: 'DELETE' })).status, 401);
+
+    const bearer = await fetch(`${s.base}/api/state`, { headers: { authorization: 'Bearer tok_123' } });
+    assert.equal(bearer.status, 200);
+    assert.equal((await bearer.json()).auth.required, true);
+
+    const header = await fetch(`${s.base}/api/state`, { headers: { 'x-petros-token': 'tok_123' } });
+    assert.equal(header.status, 200);
+
+    const cookie = await fetch(`${s.base}/api/state`, { headers: { cookie: 'other=1; petros_token=tok_123' } });
+    assert.equal(cookie.status, 200, 'the cookie is accepted so EventSource can authenticate');
+
+    const query = await fetch(`${s.base}/api/state?token=tok_123`);
+    assert.equal(query.status, 200);
+
+    const wrong = await fetch(`${s.base}/api/state`, { headers: { authorization: 'Bearer nope' } });
+    assert.equal(wrong.status, 401);
+
+    // The webhook is authenticated by its signature, not by the web API token.
+    const inbound = await fetch(`${s.base}/api/inbox`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body,
+      body: JSON.stringify({ event: 'sms:received', payload: { sender: '+1555777', message: 'webhook ok' } }),
     });
-    assert.equal(denied.status, 401);
-
-    const viaHeader = await fetch(`${s.base}/api/inbox`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-petros-secret': 's3cret' },
-      body,
-    });
-    assert.equal(viaHeader.status, 200);
-
-    const signature = crypto.createHmac('sha256', 's3cret').update(body).digest('hex');
-    const viaSignature = await fetch(`${s.base}/api/inbox`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-signature': `sha256=${signature}` },
-      body,
-    });
-    assert.equal(viaSignature.status, 200);
+    assert.equal(inbound.status, 200);
   } finally {
     await s.stop();
   }
@@ -172,7 +246,6 @@ test('sending a message stores it and produces the demo reply', async () => {
       })
     ).json();
     const threadId = opened.threadId;
-    assert.ok(threadId);
 
     const sent = await (
       await fetch(`${s.base}/api/send`, {
@@ -185,7 +258,6 @@ test('sending a message stores it and produces the demo reply', async () => {
     assert.equal(mine.sender, 'me');
     assert.equal(mine.status, 'Server-Routed');
 
-    // Demo mode answers after ~1.8s.
     await new Promise((resolve) => setTimeout(resolve, 2100));
     const state = await (await fetch(`${s.base}/api/state`)).json();
     const thread = state.threads.find((t) => t.id === threadId);
@@ -197,7 +269,7 @@ test('sending a message stores it and produces the demo reply', async () => {
   }
 });
 
-test('send forwards the SMS to the Android gateway API and records the status', async () => {
+test('send uses the documented gateway API: POST /3rdparty/v1/messages with textMessage', async () => {
   const captured = [];
   const gatewayServer = http.createServer((req, res) => {
     let raw = '';
@@ -236,16 +308,19 @@ test('send forwards the SMS to the Android gateway API and records the status', 
 
     assert.equal(state.demo, false);
     assert.equal(captured.length, 1);
-    assert.equal(captured[0].url, '/3rdparty/v1/message');
+    assert.equal(captured[0].url, '/3rdparty/v1/messages');
     assert.equal(captured[0].auth, 'Basic ' + Buffer.from('petros:pw').toString('base64'));
-    assert.deepEqual(captured[0].body.phoneNumbers, ['+1 (415) 555-0142']);
-    assert.equal(captured[0].body.text, 'Real SMS');
-    assert.equal(captured[0].body.simNumber, 1);
+    assert.deepEqual(captured[0].body, {
+      textMessage: { text: 'Real SMS' },
+      phoneNumbers: ['+1 (415) 555-0142'],
+      withDeliveryReport: true,
+      simNumber: 1,
+    });
+    assert.equal(state.sendError, undefined);
 
     const thread = state.threads.find((t) => t.id === opened.threadId);
     assert.equal(thread.messages[0].status, 'Server-Routed');
 
-    // In gateway mode there is no scripted demo reply.
     await new Promise((resolve) => setTimeout(resolve, 2000));
     const later = await (await fetch(`${s.base}/api/state`)).json();
     assert.equal(later.threads.find((t) => t.id === opened.threadId).messages.length, 1);
@@ -255,48 +330,139 @@ test('send forwards the SMS to the Android gateway API and records the status', 
   }
 });
 
-test('thread mutations: pin, read, delete and device registration', async () => {
-  const s = await startServer(
-    {},
-    {
-      seed: {
-        threads: [
-          {
-            id: 'th-1',
-            name: 'Elena Rostova',
-            phone: '+1 (415) 555-0142',
-            pinned: false,
-            unreadCount: 3,
-            lastTimestamp: '3:16 PM',
-            routeMode: 'server-routed',
-            messages: [{ id: 'm-1', sender: 'them', text: 'Ping', timestamp: '3:16 PM' }],
-          },
-        ],
-        contacts: [],
-      },
+test('gateway errors mark the message Failed and are returned to the client', async () => {
+  const seenAuth = [];
+  const gatewayServer = http.createServer((req, res) => {
+    seenAuth.push(req.headers.authorization);
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ message: 'invalid credentials' }));
+    });
+  });
+  await new Promise((resolve) => gatewayServer.listen(0, '127.0.0.1', resolve));
+  const gatewayPort = gatewayServer.address().port;
+
+  const s = await startServer({
+    SMS_GATEWAY_URL: `http://127.0.0.1:${gatewayPort}`,
+    SMS_GATEWAY_TOKEN: 'jwt-token',
+  });
+  try {
+    const opened = await (
+      await fetch(`${s.base}/api/threads`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ name: 'Elena Rostova', phone: '+1 (415) 555-0142' }),
+      })
+    ).json();
+
+    const result = await (
+      await fetch(`${s.base}/api/send`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ threadId: opened.threadId, text: 'Will fail' }),
+      })
+    ).json();
+
+    assert.match(result.sendError, /401/);
+    assert.equal(seenAuth[0], 'Bearer jwt-token', 'the JWT is sent as a bearer token');
+    const message = result.threads.find((t) => t.id === opened.threadId).messages[0];
+    assert.equal(message.status, 'Failed');
+    assert.match(message.error, /invalid credentials/);
+  } finally {
+    await s.stop();
+    await new Promise((resolve) => gatewayServer.close(resolve));
+  }
+});
+
+test('APNs pushes honour the device sandbox flag and fall back to the other environment', async () => {
+  const pushes = [];
+  const apnsSender = {
+    configured: true,
+    async send(token, options) {
+      pushes.push({ token, ...options });
+      if (options.sandbox === false && pushes.length === 1) {
+        return { ok: false, status: 400, reason: 'BadDeviceToken', sandbox: false };
+      }
+      return { ok: true, status: 200, sandbox: options.sandbox };
     },
+  };
+  const s = await startServer({}, { apnsSender });
+  try {
+    await fetch(`${s.base}/api/devices`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ token: 'dev-token', platform: 'ios', sandbox: false }),
+    });
+
+    const inbound = (message) =>
+      fetch(`${s.base}/api/inbox`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ event: 'sms:received', payload: { sender: '+15550002', message } }),
+      });
+
+    await inbound('first');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(pushes.length, 2, 'production rejected the token, sandbox was retried');
+    assert.equal(pushes[0].sandbox, false);
+    assert.equal(pushes[1].sandbox, true);
+
+    const stored = s.app.store.listDevices()[0];
+    assert.equal(stored.sandbox, true, 'the working environment is remembered');
+
+    await inbound('second');
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(pushes.length, 3);
+    assert.equal(pushes[2].sandbox, true, 'the next push goes straight to sandbox');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('demo conversations are removed once the SMS gateway is connected', async () => {
+  const demo = await startServer({}, { seed: { threads: [SEEDED_THREAD], contacts: [] } });
+  try {
+    const state = await (await fetch(`${demo.base}/api/state`)).json();
+    assert.equal(state.threads.length, 1, 'demo mode keeps the seeded conversations');
+    assert.equal(state.threads[0].seeded, undefined, 'the seed marker is internal');
+  } finally {
+    await demo.stop();
+  }
+
+  const live = await startServer(
+    { SMS_GATEWAY_URL: 'https://api.sms-gate.app', SMS_GATEWAY_USER: 'u', SMS_GATEWAY_PASS: 'p' },
+    { seed: { threads: [SEEDED_THREAD], contacts: [] } },
   );
   try {
-    const pinned = await (
-      await fetch(`${s.base}/api/threads/th-1/pin`, { method: 'POST' })
-    ).json();
-    assert.equal(pinned.threads[0].pinned, true);
+    const state = await (await fetch(`${live.base}/api/state`)).json();
+    assert.equal(state.demo, false);
+    assert.equal(state.threads.length, 0, 'seeded demo threads are purged when the gateway is configured');
+  } finally {
+    await live.stop();
+  }
+});
 
-    const read = await (
-      await fetch(`${s.base}/api/threads/th-1/read`, { method: 'POST' })
-    ).json();
+test('thread mutations: pin, read, delete and device registration', async () => {
+  const s = await startServer({}, { seed: { threads: [SEEDED_THREAD], contacts: [] } });
+  try {
+    const pinned = await (await fetch(`${s.base}/api/threads/th-seed/pin`, { method: 'POST' })).json();
+    assert.equal(pinned.threads[0].pinned, false);
+
+    const read = await (await fetch(`${s.base}/api/threads/th-seed/read`, { method: 'POST' })).json();
     assert.equal(read.threads[0].unreadCount, 0);
 
     const device = await (
       await fetch(`${s.base}/api/devices`, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ token: 'apns-token-1', platform: 'ios' }),
+        body: JSON.stringify({ token: 'apns-token-1', platform: 'ios', sandbox: true }),
       })
     ).json();
     assert.equal(device.devices, 1);
+    assert.equal(s.app.store.listDevices()[0].sandbox, true);
 
-    const removed = await (await fetch(`${s.base}/api/threads/th-1`, { method: 'DELETE' })).json();
+    const removed = await (await fetch(`${s.base}/api/threads/th-seed`, { method: 'DELETE' })).json();
     assert.equal(removed.threads.length, 0);
   } finally {
     await s.stop();

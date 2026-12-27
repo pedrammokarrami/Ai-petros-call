@@ -6,7 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apnsFromEnv, createApns } from './apns.mjs';
-import { gatewayFromEnv, normalizeInbound, sendSms } from './gateway.mjs';
+import { gatewayFromEnv, normalizeInbound, sendSms, verifyWebhookSignature } from './gateway.mjs';
 import { createStore } from './store.mjs';
 
 const MIME = {
@@ -25,6 +25,8 @@ const MIME = {
   '.map': 'application/json; charset=utf-8',
 };
 
+const TOKEN_COOKIE = 'petros_token';
+
 function normalizeBase(raw) {
   const value = String(raw ?? '').trim();
   if (!value || value === '/') return '';
@@ -41,7 +43,9 @@ export function createConfig(env = process.env) {
     tz: env.TZ_NAME || 'Asia/Tehran',
     gateway: gatewayFromEnv(env),
     apns: apnsFromEnv(env),
-    webhookSecret: env.WEBHOOK_SECRET || '',
+    apiToken: (env.API_TOKEN || '').trim(),
+    webhookSecret: (env.WEBHOOK_SECRET || '').trim(),
+    webhookMaxAgeSec: env.WEBHOOK_MAX_AGE_SEC === undefined ? 300 : Number(env.WEBHOOK_MAX_AGE_SEC),
   };
 }
 
@@ -83,15 +87,41 @@ async function readJson(req) {
   }
 }
 
-function validWebhookSignature(rawBody, secret, header) {
-  if (!header) return false;
-  const candidate = String(header).replace(/^sha256=/, '').trim();
-  const mac = crypto.createHmac('sha256', secret).update(rawBody).digest();
-  return candidate === mac.toString('hex') || candidate === mac.toString('base64');
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const index = part.indexOf('=');
+    if (index === -1) continue;
+    const key = part.slice(0, index).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(part.slice(index + 1).trim());
+    } catch {
+      out[key] = part.slice(index + 1).trim();
+    }
+  }
+  return out;
+}
+
+function safeEqual(a, b) {
+  const left = crypto.createHash('sha256').update(String(a)).digest();
+  const right = crypto.createHash('sha256').update(String(b)).digest();
+  return crypto.timingSafeEqual(left, right);
+}
+
+export function requestToken(req, url) {
+  const auth = req.headers.authorization || '';
+  if (/^Bearer\s+/i.test(auth)) return auth.replace(/^Bearer\s+/i, '').trim();
+  if (req.headers['x-petros-token']) return String(req.headers['x-petros-token']).trim();
+  const cookies = parseCookies(req.headers.cookie);
+  if (cookies[TOKEN_COOKIE]) return cookies[TOKEN_COOKIE];
+  if (url && url.searchParams.get('token')) return url.searchParams.get('token').trim();
+  return '';
 }
 
 export function createApp({ config, seed, contacts = [], logger = console, apnsSender } = {}) {
   const store = createStore({ dataDir: config.dataDir, seed, logger });
+  store.applyDeploymentMode({ gatewayConfigured: config.gateway.configured });
   const apns = apnsSender || createApns(config.apns);
   const clients = new Set();
   const startedAt = Date.now();
@@ -110,8 +140,12 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
   const statePayload = (extra = {}) => ({
     ok: true,
     demo,
-    gateway: { configured: config.gateway.configured, mode: config.gateway.configured ? 'android-sms-gateway' : 'demo' },
-    threads: store.listThreads(),
+    auth: { required: Boolean(config.apiToken) },
+    gateway: {
+      configured: config.gateway.configured,
+      mode: config.gateway.configured ? 'android-sms-gateway' : 'demo',
+    },
+    threads: store.listThreads().map(({ seeded, ...thread }) => thread),
     ...extra,
   });
 
@@ -138,17 +172,38 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     return match?.name || String(phone);
   }
 
+  function isAuthorized(req, url) {
+    if (!config.apiToken) return true;
+    const token = requestToken(req, url);
+    return Boolean(token) && safeEqual(token, config.apiToken);
+  }
+
   async function pushInbound(thread, message) {
     if (!apns || !apns.configured) return;
     const devices = store.listDevices();
     await Promise.all(
       devices.map(async (device) => {
-        const result = await apns.send(device.token, {
+        const notification = {
           title: thread.name,
           body: message.text,
           data: { messageId: message.id, sender: thread.phone, text: message.text, threadId: thread.id },
-          sandbox: device.sandbox,
-        });
+        };
+        let result = await apns.send(device.token, { ...notification, sandbox: Boolean(device.sandbox) });
+        // A debug build registers a sandbox token while Release builds use production:
+        // if APNs rejects the token, retry in the other environment and remember the one that works.
+        if (
+          !result.ok &&
+          result.status === 400 &&
+          ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(result.reason)
+        ) {
+          const retry = await apns.send(device.token, { ...notification, sandbox: !device.sandbox });
+          if (retry.ok) {
+            store.updateDevice(device.token, { sandbox: !device.sandbox });
+            logger.log(`apns: ${device.platform} device switched to ${retry.sandbox ? 'sandbox' : 'production'}`);
+            return;
+          }
+          result = retry;
+        }
         if (!result.ok && !result.skipped) {
           logger.warn(`apns: push to ${device.platform} device failed: ${result.status || ''} ${result.reason || ''}`);
         }
@@ -160,9 +215,15 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     const raw = await readBody(req);
     if (config.webhookSecret) {
       const headerSecret = req.headers['x-petros-secret'];
-      const signature = req.headers['x-signature'];
-      const ok = headerSecret === config.webhookSecret || validWebhookSignature(raw, config.webhookSecret, signature);
-      if (!ok) return sendJson(res, 401, { ok: false, error: 'invalid webhook secret' });
+      const signed = verifyWebhookSignature({
+        secret: config.webhookSecret,
+        rawBody: raw,
+        timestamp: req.headers['x-timestamp'],
+        signature: req.headers['x-signature'],
+        maxAgeSec: config.webhookMaxAgeSec,
+      });
+      const ok = signed || (Boolean(headerSecret) && safeEqual(headerSecret, config.webhookSecret));
+      if (!ok) return sendJson(res, 401, { ok: false, error: 'invalid webhook signature' });
     }
     let body = {};
     try {
@@ -209,6 +270,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       attachment: body.attachment,
     });
     const messageId = appended.message.id;
+    let sendError = null;
 
     if (config.gateway.configured && text) {
       try {
@@ -216,13 +278,15 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         store.updateMessage(thread.id, messageId, { status: routeStatus });
         logger.log(`send: gateway accepted ${result.id || '(no id)'} for ${thread.phone}`);
       } catch (err) {
-        logger.error(`send: gateway failed: ${err.message}`);
+        sendError = err.message;
+        store.updateMessage(thread.id, messageId, { status: 'Failed', error: sendError });
+        logger.error(`send: gateway failed: ${sendError}`);
       }
     } else {
       store.updateMessage(thread.id, messageId, { status: routeStatus });
     }
 
-    broadcastState();
+    broadcastState(sendError ? { sendError } : {});
 
     if (demo) {
       setTimeout(() => {
@@ -235,7 +299,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       }, 1800).unref?.();
     }
 
-    return sendJson(res, 200, statePayload());
+    return sendJson(res, 200, statePayload(sendError ? { sendError } : {}));
   }
 
   function serveStatic(req, res, pathname) {
@@ -296,11 +360,13 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
             status: 'ok',
             service: 'petros-call',
             uptime_s: Math.round((Date.now() - startedAt) / 1000),
-            gateway: statePayload().gateway,
+            gateway: { configured: config.gateway.configured, mode: config.gateway.configured ? 'android-sms-gateway' : 'demo' },
             apns: { configured: Boolean(apns?.configured) },
-            threads: store.listThreads().length,
-            devices: store.listDevices().length,
           });
+        }
+        if (req.method === 'POST' && pathname === '/api/inbox') return await handleInbound(req, res);
+        if (!isAuthorized(req, url)) {
+          return sendJson(res, 401, { ok: false, error: 'unauthorized' });
         }
         if (req.method === 'GET' && pathname === '/api/state') {
           return sendJson(res, 200, statePayload({ time: timeLabel(), serverTime: new Date().toISOString() }));
@@ -323,7 +389,6 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           });
           return undefined;
         }
-        if (req.method === 'POST' && pathname === '/api/inbox') return await handleInbound(req, res);
         if (req.method === 'POST' && pathname === '/api/send') return await handleSend(req, res);
         if (req.method === 'POST' && pathname === '/api/threads') {
           const body = await readJson(req);
@@ -364,7 +429,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           const devices = store.registerDevice({
             token: String(body.token),
             platform: body.platform,
-            sandbox: body.sandbox,
+            sandbox: typeof body.sandbox === 'boolean' ? body.sandbox : undefined,
           });
           return sendJson(res, 200, { ok: true, devices: devices.length });
         }

@@ -3,9 +3,11 @@ import type { MessageAttachment, MessageThread } from './types';
 export interface ServerSnapshot {
   ok: boolean;
   demo: boolean;
+  auth?: { required: boolean };
   gateway: { configured: boolean; mode: string };
   threads: MessageThread[];
   inbound?: { threadId: string; name: string; text: string; messageId: string };
+  sendError?: string | null;
   error?: string;
 }
 
@@ -16,13 +18,67 @@ export interface ThreadDraft {
   contactId?: string;
 }
 
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+const TOKEN_KEY = 'petros.token';
+
+function cookiePath(): string {
+  const path = window.location.pathname.replace(/[^/]*$/, '');
+  return path || '/';
+}
+
+export function getToken(): string {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function setToken(token: string) {
+  const value = token.trim();
+  try {
+    if (value) window.localStorage.setItem(TOKEN_KEY, value);
+    else window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    /* storage may be unavailable in private mode */
+  }
+  const secure = window.location.protocol === 'https:' ? '; Secure' : '';
+  // The cookie lets EventSource (which cannot set headers) authenticate too.
+  document.cookie = value
+    ? `petros_token=${encodeURIComponent(value)}; path=${cookiePath()}; SameSite=Strict${secure}`
+    : `petros_token=; path=${cookiePath()}; max-age=0; SameSite=Strict${secure}`;
+}
+
+// Accepts ?token=<access token> once, stores it and removes it from the URL so
+// links can unlock the app without leaving the token in the address bar.
+export function consumeUrlToken() {
+  try {
+    const url = new URL(window.location.href);
+    const token = url.searchParams.get('token');
+    if (!token) return;
+    setToken(token);
+    url.searchParams.delete('token');
+    window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
+  } catch {
+    /* ignore */
+  }
+}
+
 async function call<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(`api/${path}`, {
-    ...init,
-    headers: init?.body ? { 'content-type': 'application/json' } : undefined,
-  });
+  const token = getToken();
+  const headers: Record<string, string> = {};
+  if (init?.body) headers['content-type'] = 'application/json';
+  if (token) headers.authorization = `Bearer ${token}`;
+  const res = await fetch(`api/${path}`, { ...init, headers });
   if (!res.ok) {
-    throw new Error(`Petros Call API ${path} failed with ${res.status}`);
+    throw new ApiError(res.status, `Petros Call API ${path} failed with ${res.status}`);
   }
   return (await res.json()) as T;
 }

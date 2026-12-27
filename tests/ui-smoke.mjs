@@ -9,32 +9,45 @@ import { chromium } from 'playwright';
 
 const port = Number(process.env.SMOKE_PORT || 8199);
 const base = `http://127.0.0.1:${port}`;
-const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'petros-call-ui-'));
 const shotsDir = path.resolve('tests/screenshots');
 fs.mkdirSync(shotsDir, { recursive: true });
 
-const server = spawn(process.execPath, ['server/index.mjs'], {
-  env: { ...process.env, PORT: String(port), DATA_DIR: dataDir, TZ_NAME: 'UTC', HOST: '127.0.0.1' },
-  stdio: ['ignore', 'inherit', 'inherit'],
-});
+function startServer(serverPort, extraEnv = {}) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'petros-call-ui-'));
+  const child = spawn(process.execPath, ['server/index.mjs'], {
+    env: {
+      ...process.env,
+      PORT: String(serverPort),
+      DATA_DIR: dataDir,
+      TZ_NAME: 'UTC',
+      HOST: '127.0.0.1',
+      ...extraEnv,
+    },
+    stdio: ['ignore', 'inherit', 'inherit'],
+  });
+  return child;
+}
 
-async function waitForHealth() {
+async function waitForHealth(target) {
   const deadline = Date.now() + 20000;
   while (Date.now() < deadline) {
     try {
-      const res = await fetch(`${base}/api/health`);
+      const res = await fetch(`${target}/api/health`);
       if (res.ok) return;
     } catch {
       /* not up yet */
     }
     await new Promise((r) => setTimeout(r, 400));
   }
-  throw new Error('server did not start in time');
+  throw new Error(`server ${target} did not start in time`);
 }
 
+const server = startServer(port);
+const lockedServer = startServer(port + 1, { API_TOKEN: 'ui-token' });
 let browser;
 try {
-  await waitForHealth();
+  await waitForHealth(base);
+  await waitForHealth(`http://127.0.0.1:${port + 1}`);
   browser = await chromium.launch();
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const errors = [];
@@ -78,9 +91,22 @@ try {
   await page.getByText('Elena Rostova').first().waitFor({ timeout: 10000 });
   await page.screenshot({ path: path.join(shotsDir, 'phone-messages.png') });
 
+  // Locked server: the token-protected instance asks for the access token first.
+  const lockedPage = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  lockedPage.on('pageerror', (err) => errors.push(err.message));
+  await lockedPage.goto(`http://127.0.0.1:${port + 1}/`, { waitUntil: 'networkidle' });
+  await lockedPage.getByText('Relay is locked').waitFor({ timeout: 10000 });
+  await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-locked.png') });
+  await lockedPage.getByLabel('Access token').fill('ui-token');
+  await lockedPage.getByRole('button', { name: 'Unlock' }).click();
+  await lockedPage.getByRole('button', { name: /Messages/ }).first().click();
+  await lockedPage.getByText('Elena Rostova').first().waitFor({ timeout: 10000 });
+  await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-unlocked.png') });
+
   assert.deepEqual(errors, [], `console errors: ${errors.join(' | ')}`);
   console.log('ui smoke PASS');
 } finally {
   await browser?.close();
   server.kill('SIGTERM');
+  lockedServer.kill('SIGTERM');
 }

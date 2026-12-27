@@ -15,13 +15,22 @@
 | Private Server | `https://<سرور>/api` | سرور اختصاصی روی اینترنت |
 | Public Cloud | `https://api.sms-gate.app` | بدون سرور اضافه (حساب لازم است) |
 
-در سرور Petros Call همین آدرس را در `SMS_GATEWAY_URL` بگذار.
+در سرور Petros Call همین آدرس را در `SMS_GATEWAY_URL` بگذار (سرور خودش `/3rdparty/v1`
+را اضافه می‌کند؛ اگر آدرس را کامل با `/3rdparty/v1` هم بدهی درست کار می‌کند).
 
 ## ۳) ارسال پیامک
 
-اپ Redis/سرور Petros Call با `POST {SMS_GATEWAY_URL}/3rdparty/v1/message` پیام را به گوشی
-می‌دهد و اپ با `SmsManager` ارسال واقعی را انجام می‌دهد. نام کاربری و رمز (یا JWT) را در
-`SMS_GATEWAY_USER` / `SMS_GATEWAY_PASS` بگذار.
+اپ Petros Call با درخواست زیر پیام را به گیت‌وی می‌دهد (طبق `smsgateway.Message` رسمی):
+
+```http
+POST {SMS_GATEWAY_URL}/3rdparty/v1/messages
+Authorization: Basic <user:pass>   یا   Bearer <JWT از /3rdparty/v1/auth/token>
+
+{"textMessage":{"text":"سلام"},"phoneNumbers":["+98912..."],"withDeliveryReport":true,"simNumber":1}
+```
+
+پاسخ `202` همراه شیء وضعیت پیام است و `id` آن در لاگ سرور ثبت می‌شود. اگر پاسخ خطا باشد،
+پیام در اپ با وضعیت `Failed` و متن خطا نشان داده می‌شود.
 
 ## ۴) دریافت پیامک (Webhook)
 
@@ -29,8 +38,18 @@
 
 - URL: `https://aipetros.xyz/petros-call/api/inbox`
 - Event: `sms:received`
-- اگر در سرور `WEBHOOK_SECRET` گذاشته‌ای، همان مقدار را به‌عنوان هدر `x-petros-secret`
-  بفرست (یا امضای HMAC-SHA256 بدنه در `X-Signature`).
+- **Signing key**: همان مقدار `WEBHOOK_SECRET` سرور Petros Call.
+
+اپ بدنه را این‌طور امضا می‌کند و سرور دقیقاً همین را بررسی می‌کند:
+
+```
+X-Timestamp: <unix seconds>
+X-Signature: hex(HMAC-SHA256(signingKey, rawBody + X-Timestamp))
+```
+
+اگر Signing key خالی بماند و روی سرور `WEBHOOK_SECRET` تنظیم شده باشد، درخواست‌ها ۴۰۱
+می‌شوند. برای SmsForwarder یا تست دستی می‌توانی به‌جای امضا هدر
+`x-petros-secret: <WEBHOOK_SECRET>` بفرستی.
 
 نمونهٔ بدنهٔ ارسالی اپ:
 
@@ -45,14 +64,13 @@
 - اگر گوشی شیائومی/هواوی است، Autostart و «Lock in recents» را هم فعال کن.
 - گوشی باید حداقل سیم‌کارت فعال و آنتن داشته باشد؛ حالت پرواز را فقط برای تست قطعی روشن کن.
 
-## ۶) تست دستی
+## ۶) تست دستی ارسال
 
 ```bash
-# ارسال آزمایشی با API خود اپ
 curl -u "$SMS_GATEWAY_USER:$SMS_GATEWAY_PASS" \
   -H 'content-type: application/json' \
-  -d '{"text":"تست از Petros Call","phoneNumbers":["+98..."]}' \
-  "$SMS_GATEWAY_URL/3rdparty/v1/message"
+  -d '{"textMessage":{"text":"تست از Petros Call"},"phoneNumbers":["+98..."]}' \
+  "$SMS_GATEWAY_URL/3rdparty/v1/messages"
 ```
 
 اگر در اپ وب پیام ارسالی «Server-Routed» شد و پیامک واقعی رسید، مسیر ارسال درست است.
@@ -61,7 +79,7 @@ curl -u "$SMS_GATEWAY_USER:$SMS_GATEWAY_PASS" \
 
 اگر اپ بالا نیامد، از **SmsForwarder** استفاده کن
 (<https://github.com/pppscn/SmsForwarder>): در آن یک Webhook به آدرس
-`https://aipetros.xyz/petros-call/api/inbox` با بدنهٔ زیر بساز:
+`https://aipetros.xyz/petros-call/api/inbox` با هدر `x-petros-secret` و بدنهٔ زیر بساز:
 
 ```json
 {"from":"[from]","text":"[content]"}

@@ -1,11 +1,21 @@
 // Bridge to the SMS Gateway for Android (capcom6/android-sms-gateway).
-// Sending: POST {base}/3rdparty/v1/message   (Basic auth or Bearer JWT)
-// Receiving: the Android app posts a webhook with event "sms:received".
+// Sending:   POST {base}/3rdparty/v1/messages   {textMessage:{text}, phoneNumbers:[...]}
+//            (Basic auth or Bearer JWT) — see smsgateway.Message in client-go.
+// Receiving: the app posts a webhook with event "sms:received", signed with
+//            X-Signature = hex(HMAC-SHA256(signingKey, rawBody + X-Timestamp)).
+import crypto from 'node:crypto';
+
+export function apiBase(url) {
+  const trimmed = String(url || '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  return /\/3rdparty\/v1$/.test(trimmed) ? trimmed : `${trimmed}/3rdparty/v1`;
+}
 
 export function gatewayFromEnv(env = process.env) {
   const url = (env.SMS_GATEWAY_URL || '').trim().replace(/\/+$/, '');
   return {
     url,
+    apiBase: apiBase(url),
     user: env.SMS_GATEWAY_USER || '',
     pass: env.SMS_GATEWAY_PASS || '',
     token: env.SMS_GATEWAY_TOKEN || '',
@@ -26,13 +36,13 @@ export async function sendSms(gateway, { phone, text }) {
       'Basic ' + Buffer.from(`${gateway.user}:${gateway.pass}`).toString('base64');
   }
   const body = {
-    text,
+    textMessage: { text },
     phoneNumbers: [phone],
     withDeliveryReport: true,
   };
   if (Number.isFinite(gateway.sim)) body.simNumber = gateway.sim;
 
-  const res = await fetch(`${gateway.url}/3rdparty/v1/message`, {
+  const res = await fetch(`${gateway.apiBase || apiBase(gateway.url)}/messages`, {
     method: 'POST',
     headers,
     body: JSON.stringify(body),
@@ -46,10 +56,38 @@ export async function sendSms(gateway, { phone, text }) {
     json = null;
   }
   if (!res.ok) {
-    const reason = json?.message || raw.slice(0, 200) || `HTTP ${res.status}`;
+    const reason = json?.message || json?.error || raw.slice(0, 200) || `HTTP ${res.status}`;
     throw new Error(`SMS gateway rejected the message: ${res.status} ${reason}`);
   }
-  return { id: json?.id || json?.messageId || null, status: res.status };
+  return { id: json?.id || null, state: json?.state || 'Pending', status: res.status };
+}
+
+// Official scheme (client-go smsgateway.VerifyWebhookSignature):
+// X-Signature = hex(HMAC-SHA256(signingKey, rawBody + X-Timestamp)).
+export function verifyWebhookSignature({
+  secret,
+  rawBody,
+  timestamp,
+  signature,
+  maxAgeSec = 300,
+  nowMs = Date.now(),
+}) {
+  if (!secret || !timestamp || !signature) return false;
+  if (!/^\d+$/.test(String(timestamp))) return false;
+  const ts = Number(timestamp);
+  if (Number.isFinite(maxAgeSec) && maxAgeSec > 0) {
+    const ageSec = Math.abs(nowMs / 1000 - ts);
+    if (ageSec > maxAgeSec) return false;
+  }
+  const candidate = String(signature).replace(/^sha256=/i, '').trim().toLowerCase();
+  const expected = crypto
+    .createHmac('sha256', secret)
+    .update(rawBody)
+    .update(String(timestamp))
+    .digest('hex');
+  const a = Buffer.from(candidate);
+  const b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 // Accepts the official webhook envelope

@@ -27,6 +27,16 @@ final class StateStore: ObservableObject {
         }
     }
 
+    var accessToken: String {
+        get { api.accessToken }
+        set {
+            api.accessToken = newValue
+            lastSync = nil
+            lastError = nil
+            startPolling()
+        }
+    }
+
     // Plan B of the spec: poll every 2 seconds, so a missing APNs key never blocks delivery.
     func startPolling() {
         pollingTask?.cancel()
@@ -82,7 +92,7 @@ final class StateStore: ObservableObject {
         await send(threadId: threadId, text: text)
     }
 
-    func registerPushToken(_ token: String) async {
-        try? await api.registerDevice(token: token)
+    func registerPushToken(_ token: String, sandbox: Bool) async {
+        try? await api.registerDevice(token: token, sandbox: sandbox)
     }
 }

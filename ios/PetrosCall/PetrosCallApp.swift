@@ -77,8 +77,14 @@ final class PushCoordinator: NSObject, UNUserNotificationCenterDelegate {
 
     func didRegister(token: Data) {
         let hex = token.map { String(format: "%02x", $0) }.joined()
+        // Debug builds receive sandbox APNs tokens; release builds receive production ones.
+        #if DEBUG
+        let sandbox = true
+        #else
+        let sandbox = false
+        #endif
         Task { @MainActor in
-            await store?.registerPushToken(hex)
+            await store?.registerPushToken(hex, sandbox: sandbox)
         }
     }
 

@@ -42,7 +42,8 @@ export interface ChatMessage {
   sender: 'me' | 'them';
   text: string;
   timestamp: string;
-  status?: 'Sending' | 'Delivered' | 'Read' | 'Server-Routed';
+  status?: 'Sending' | 'Delivered' | 'Read' | 'Server-Routed' | 'Failed';
+  error?: string;
   attachment?: MessageAttachment;
 }
 

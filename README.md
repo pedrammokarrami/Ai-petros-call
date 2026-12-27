@@ -9,25 +9,26 @@ Served at <https://aipetros.xyz/petros-call>.
 
 ```
 Android phone (SMS Gateway for Android)
-  │  inbound SMS → POST /api/inbox (webhook)
+  │  inbound SMS → POST /api/inbox (webhook signed with X-Signature + X-Timestamp)
   ▼
 Petros Call server (node:http, JSON store, SSE, APNs)
   │  HTTPS
   ▼
-Relay web app  ←→  /api/send → SMS Gateway → real SMS from the Android SIM
+Relay web app  ←→  /api/send → POST /3rdparty/v1/messages → real SMS from the Android SIM
 ```
 
 ## Layout
 
 ```
-src/            React + Tailwind Relay UI (unchanged design)
-  api.ts        client for the server API (fetch + SSE)
+src/            React + Tailwind Relay UI (unchanged design, plus the unlock screen)
+  api.ts        client for the server API (fetch + SSE, access token, 401 handling)
   App.tsx       threads come from the server, calls/contacts stay local
+  components/UnlockScreen.tsx  liquid-glass lock screen shown when the token is required
 server/
   index.mjs     entry point
-  app.mjs       HTTP routes, static files, SSE broadcast, base path mounting
-  store.mjs     JSON file store (threads, messages, push devices)
-  gateway.mjs   SMS Gateway for Android send API + webhook normalisation
+  app.mjs       HTTP routes, token auth, webhook signature, static files, SSE, base path
+  store.mjs     JSON file store (threads, messages, push devices, demo purge)
+  gateway.mjs   SMS Gateway send API, webhook normalisation and signature verification
   apns.mjs      APNs provider (ES256 JWT over HTTP/2, no dependencies)
   app.test.mjs  end-to-end server tests
   apns.test.mjs APNs unit tests
@@ -36,6 +37,7 @@ tests/
 Dockerfile      single container: build the UI, run the server
 docs/SETUP.md   Persian setup guide
 docs/ANDROID.md Persian Android phone guide
+ios/            SwiftUI client sources (not compiled in this repo's CI)
 ```
 
 ## Running
@@ -48,36 +50,49 @@ BASE_PATH=/petros-call npm start
 ```
 
 Without `SMS_GATEWAY_URL` the server runs in **demo mode**: the seeded conversations load,
-sending a message stores it, and a scripted reply arrives after ~1.8 s. Set the gateway
-variables from `.env.example` to send real SMS.
+sending a message stores it, and a scripted reply arrives after ~1.8 s. Once a gateway is
+configured the seeded demo conversations are removed on the next start so the inbox only
+holds real messages. Set the gateway variables from `.env.example` to send real SMS.
+
+## Security
+
+- **API token.** Set `API_TOKEN` to require authentication on every `/api/*` call except
+  `/api/health` and `/api/inbox`. Clients authenticate with
+  `Authorization: Bearer <token>`, `X-Petros-Token`, the `petros_token` cookie, or
+  `?token=<token>` (used by the event stream). Without the token the web app shows the
+  unlock screen; `https://…/petros-call/?token=<token>` unlocks it in one tap.
+- **Webhook signature.** With `WEBHOOK_SECRET` set, `/api/inbox` only accepts requests
+  signed the way the SMS Gateway app signs them:
+  `X-Signature = hex(HMAC-SHA256(secret, rawBody + X-Timestamp))`, with `X-Timestamp`
+  no older than `WEBHOOK_MAX_AGE_SEC` (default 300 s). The `x-petros-secret` header with
+  the same value is accepted for SmsForwarder or curl.
+- **Demo purge.** Seeded demo threads are marked internally and removed once the gateway
+  is connected.
 
 ## HTTP API
 
-| Method | Path | Purpose |
-|---|---|---|
-| GET | `/api/health` | service status, gateway and APNs state |
-| GET | `/api/state` | all threads + gateway mode |
-| GET | `/api/events` | Server-Sent Events stream (`state` events) |
-| POST | `/api/send` | `{threadId, text, attachment?}` → store, send via gateway |
-| POST | `/api/inbox` | SMS Gateway webhook (`event: "sms:received"`) or flat `{from, text}` |
-| POST | `/api/threads` | `{id?, name, phone, contactId?}` open or create a thread |
-| POST | `/api/threads/:id/read` · `/pin` | clear unread · toggle pin |
-| DELETE | `/api/threads/:id` | delete a thread |
-| POST | `/api/devices` | `{token, platform, sandbox?}` register an APNs device token |
-
-`POST /api/inbox` is protected when `WEBHOOK_SECRET` is set: send it as the `x-petros-secret`
-header or sign the raw body (HMAC-SHA256) into `X-Signature`.
+| Method | Path | Auth | Purpose |
+|---|---|---|---|
+| GET | `/api/health` | none | service status, gateway and APNs state (no message counts) |
+| GET | `/api/state` | token | all threads + gateway mode |
+| GET | `/api/events` | token | Server-Sent Events stream (`state` events) |
+| POST | `/api/send` | token | `{threadId, text, attachment?}` → store, send via `/3rdparty/v1/messages`; failures come back as `sendError` and status `Failed` |
+| POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`) or flat `{from, text}` |
+| POST | `/api/threads` | token | `{id?, name, phone, contactId?}` open or create a thread |
+| POST | `/api/threads/:id/read` · `/pin` | token | clear unread · toggle pin |
+| DELETE | `/api/threads/:id` | token | delete a thread |
+| POST | `/api/devices` | token | `{token, platform, sandbox?}` register an APNs device token |
 
 ## Tests
 
 ```bash
-npm test          # server + APNs + phone logic (node --test)
+npm test                  # server + APNs + phone logic (node --test)
 node tests/ui-smoke.mjs   # needs Playwright (`npm install --no-save playwright`)
 ```
 
 Both run in GitHub Actions (`.github/workflows/ci.yml`): unit/server tests, production
-build, a curl smoke test of the built server and a Chromium smoke test of the UI that sends
-a message, injects an inbound SMS webhook and stores screenshots.
+build, a curl smoke test of the built server, a Chromium smoke test of the UI and a Docker
+image build with a container smoke test.
 
 ## Configuration
 

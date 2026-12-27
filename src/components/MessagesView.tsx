@@ -460,8 +460,22 @@ export function MessagesView({
                       {isLastMe && msg.status && (
                         <>
                           <span aria-hidden="true">·</span>
-                          <span className="inline-flex items-center gap-0.5 font-medium text-[#636366] dark:text-[#AEAEB2]">
-                            <CheckCheck className="w-3 h-3 text-[#007AFF] dark:text-[#0A84FF]" aria-hidden="true" />
+                          <span
+                            title={msg.error || undefined}
+                            className={`inline-flex items-center gap-0.5 font-medium ${
+                              msg.status === 'Failed'
+                                ? 'text-[#FF3B30]'
+                                : 'text-[#636366] dark:text-[#AEAEB2]'
+                            }`}
+                          >
+                            <CheckCheck
+                              className={`w-3 h-3 ${
+                                msg.status === 'Failed'
+                                  ? 'text-[#FF3B30]'
+                                  : 'text-[#007AFF] dark:text-[#0A84FF]'
+                              }`}
+                              aria-hidden="true"
+                            />
                             {msg.status}
                           </span>
                         </>

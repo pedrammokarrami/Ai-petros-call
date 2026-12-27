@@ -7,6 +7,7 @@ enum APIError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .badURL: return "Server address is not valid."
+        case .http(401): return "Access token missing or wrong (HTTP 401)."
         case .http(let code): return "Server answered with HTTP \(code)."
         }
     }
@@ -15,6 +16,7 @@ enum APIError: LocalizedError {
 final class APIClient {
     static let defaultBase = "https://aipetros.xyz/petros-call/"
     private let defaultsKey = "petros.serverBaseURL"
+    private let tokenKey = "petros.accessToken"
 
     var baseURL: URL {
         get {
@@ -27,6 +29,12 @@ final class APIClient {
             if !value.hasSuffix("/") { value += "/" }
             UserDefaults.standard.set(value, forKey: defaultsKey)
         }
+    }
+
+    /// Shared access token configured on the server (`API_TOKEN`).
+    var accessToken: String {
+        get { UserDefaults.standard.string(forKey: tokenKey) ?? "" }
+        set { UserDefaults.standard.set(newValue.trimmingCharacters(in: .whitespacesAndNewlines), forKey: tokenKey) }
     }
 
     private func url(_ path: String) throws -> URL {
@@ -42,6 +50,9 @@ final class APIClient {
         var req = URLRequest(url: try url(path))
         req.httpMethod = method
         req.timeoutInterval = 12
+        if !accessToken.isEmpty {
+            req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "authorization")
+        }
         if let body {
             req.httpBody = try JSONSerialization.data(withJSONObject: body)
             req.setValue("application/json", forHTTPHeaderField: "content-type")
@@ -68,12 +79,12 @@ final class APIClient {
         try await request("api/threads/\(threadId)/read", method: "POST", body: [:])
     }
 
-    func registerDevice(token: String) async throws {
+    func registerDevice(token: String, sandbox: Bool) async throws {
         struct Ack: Decodable { var ok: Bool }
         let _: Ack = try await request(
             "api/devices",
             method: "POST",
-            body: ["token": token, "platform": "ios"]
+            body: ["token": token, "platform": "ios", "sandbox": sandbox]
         )
     }
 }

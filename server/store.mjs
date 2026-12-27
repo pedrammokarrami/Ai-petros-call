@@ -35,14 +35,28 @@ export function createStore({ dataDir, seed, logger = console }) {
     }
     if (!state || !Array.isArray(state.threads)) {
       state = {
-        threads: Array.isArray(seed?.threads) ? structuredClone(seed.threads) : [],
+        threads: Array.isArray(seed?.threads)
+          ? structuredClone(seed.threads).map((t) => ({ ...t, seeded: true }))
+          : [],
         devices: [],
+        seeded: Array.isArray(seed?.threads) && seed.threads.length > 0,
         createdAt: new Date().toISOString(),
       };
       save();
     }
     if (!Array.isArray(state.devices)) state.devices = [];
     return state;
+  }
+
+  // When the SMS gateway is wired up, the seeded demo conversations are removed
+  // once so the inbox only holds real messages from then on.
+  function applyDeploymentMode({ gatewayConfigured }) {
+    const s = load();
+    if (!gatewayConfigured || s.demoPurged) return false;
+    s.threads = s.threads.filter((t) => !t.seeded);
+    s.demoPurged = true;
+    save();
+    return true;
   }
 
   function save() {
@@ -150,7 +164,11 @@ export function createStore({ dataDir, seed, logger = console }) {
     const devices = load().devices;
     const existing = devices.find((d) => d.token === token);
     if (existing) {
-      Object.assign(existing, { platform: platform || existing.platform, sandbox, seenAt: new Date().toISOString() });
+      Object.assign(existing, {
+        platform: platform || existing.platform,
+        ...(typeof sandbox === 'boolean' ? { sandbox } : {}),
+        seenAt: new Date().toISOString(),
+      });
     } else {
       devices.push({
         token,
@@ -167,10 +185,19 @@ export function createStore({ dataDir, seed, logger = console }) {
     return load().devices;
   }
 
+  function updateDevice(token, patch) {
+    const device = load().devices.find((d) => d.token === token);
+    if (!device) return null;
+    Object.assign(device, patch, { seenAt: new Date().toISOString() });
+    save();
+    return device;
+  }
+
   return {
     file,
     load,
     save,
+    applyDeploymentMode,
     listThreads,
     getThread,
     findThreadByPhone,
@@ -181,6 +208,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     togglePin,
     deleteThread,
     registerDevice,
+    updateDevice,
     listDevices,
   };
 }

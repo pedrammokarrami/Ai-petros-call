@@ -233,6 +233,7 @@ struct ConnectionView: View {
 struct SettingsView: View {
     @EnvironmentObject private var store: StateStore
     @State private var address = ""
+    @State private var token = ""
     @State private var notificationsOn = false
 
     var body: some View {
@@ -243,8 +244,12 @@ struct SettingsView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
+                    SecureField("Access token", text: $token)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
                     Button("Save and reconnect") {
                         store.serverAddress = address
+                        store.accessToken = token
                         Task { await store.refresh() }
                     }
                 }
@@ -264,6 +269,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .onAppear {
                 address = store.serverAddress
+                token = store.accessToken
             }
             .task {
                 notificationsOn = await PushCoordinator.shared.notificationSettings() == .authorized

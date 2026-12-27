@@ -85,7 +85,7 @@ export function createApns(config, { http2Module = http2 } = {}) {
         if (settled) return;
         settled = true;
         try { client.close(); } catch { /* ignore */ }
-        resolve(result);
+        resolve({ sandbox: Boolean(sandbox), host, ...result });
       };
       client.on('error', (err) => finish({ ok: false, reason: err.message }));
       const req = client.request({
