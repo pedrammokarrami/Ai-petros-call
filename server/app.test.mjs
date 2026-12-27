@@ -369,6 +369,22 @@ test('a phone pairs the web app with its rotating 6-digit code; each session see
       body: JSON.stringify({ threadId, text: 'reply from web' }),
     });
     assert.equal(mine.status, 200);
+
+    // Unpairing ends the session on the server as well.
+    const logout = await fetch(`${s.base}/api/pair/logout`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${session.token}` },
+    });
+    assert.equal(logout.status, 200);
+    assert.equal(
+      (await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer ${session.token}` } })).status,
+      401,
+    );
+    assert.equal(
+      (await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer ${otherPair.token}` } })).status,
+      200,
+      'another phone session stays paired',
+    );
   } finally {
     await s.stop();
   }

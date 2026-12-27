@@ -223,6 +223,15 @@ export function createStore({ dataDir, seed, logger = console }) {
     return load().sessions.find((session) => session.token === token) || null;
   }
 
+  function deleteSession(token) {
+    const s = load();
+    const index = s.sessions.findIndex((session) => session.token === token);
+    if (index === -1) return false;
+    s.sessions.splice(index, 1);
+    save();
+    return true;
+  }
+
   function listCalls({ deviceId } = {}) {
     const calls = load().calls;
     if (!deviceId) return calls;
@@ -303,6 +312,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     getDevice,
     createSession,
     getSession,
+    deleteSession,
     listCalls,
     recordCall,
     getCall,

@@ -99,6 +99,7 @@ export const api = {
   state: () => call<ServerSnapshot>('state'),
   pair: (code: string) =>
     call<PairResult>('pair', { method: 'POST', body: JSON.stringify({ code }) }),
+  logout: () => call<{ ok: boolean }>('pair/logout', { method: 'POST', body: '{}' }),
   send: (threadId: string, text: string, attachment?: MessageAttachment) =>
     call<ServerSnapshot>('send', {
       method: 'POST',

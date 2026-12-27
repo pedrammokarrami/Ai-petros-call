@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { PhoneIncoming, Sun, Moon, Wifi, Radio, Download } from 'lucide-react';
+import { PhoneIncoming, Sun, Moon, Wifi, Radio, Download, Link2 } from 'lucide-react';
 import type {
   ActiveCallState,
   AppTab,
@@ -20,6 +20,7 @@ import { MessagesView } from './components/MessagesView';
 import { ContactsView } from './components/ContactsView';
 import { KeypadView } from './components/KeypadView';
 import { UnlockScreen } from './components/UnlockScreen';
+import { PairingSheet } from './components/PairingSheet';
 import { ActiveCallOverlay, IncomingCallOverlay } from './components/CallOverlays';
 
 export default function App() {
@@ -34,6 +35,9 @@ export default function App() {
   const [demoMode, setDemoMode] = useState(true);
   const [locked, setLocked] = useState<boolean | null>(null);
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  const [unlockHint, setUnlockHint] = useState<string | null>(null);
+  const [device, setDevice] = useState<{ id: string; name: string } | null>(null);
+  const [pairingOpen, setPairingOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
@@ -69,6 +73,9 @@ export default function App() {
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
       setServerCalls(Array.isArray(snapshot.calls) ? snapshot.calls : []);
+      if (snapshot.device) {
+        setDevice({ id: snapshot.device.id, name: snapshot.device.name });
+      }
       setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
       if (snapshot.sendError) {
         showToast(`SMS not sent: ${snapshot.sendError}`);
@@ -429,6 +436,8 @@ export default function App() {
       setToken(pair.token);
       const snapshot = await api.state();
       setUnlockError(null);
+      setUnlockHint(null);
+      setDevice({ id: snapshot.device?.id ?? pair.deviceId, name: snapshot.device?.name ?? pair.name });
       setLocked(false);
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
@@ -447,8 +456,25 @@ export default function App() {
     }
   };
 
+  const closeSession = async (hint: string) => {
+    try {
+      await api.logout();
+    } catch {
+      /* the browser is signed out locally even if the server call fails */
+    }
+    setToken('');
+    setThreads([]);
+    setServerCalls([]);
+    setActiveThreadId(null);
+    setDevice(null);
+    setPairingOpen(false);
+    setUnlockError(null);
+    setUnlockHint(hint);
+    setLocked(true);
+  };
+
   if (locked === true) {
-    return <UnlockScreen onUnlocked={handleUnlock} error={unlockError} />;
+    return <UnlockScreen onUnlocked={handleUnlock} error={unlockError} hint={unlockHint} />;
   }
 
   if (locked === null) {
@@ -477,6 +503,9 @@ export default function App() {
           setGlobalRouteMode((m) => (m === 'server-routed' ? 'carrier' : 'server-routed'))
         }
         onTriggerIncomingCall={triggerIncomingDemoCall}
+        paired={Boolean(device)}
+        deviceName={device?.name}
+        onOpenPairing={() => setPairingOpen(true)}
       />
 
       {/* Main Workspace */}
@@ -511,6 +540,15 @@ export default function App() {
                 }`}
               />
               <span className="hidden min-[400px]:inline">{globalRouteMode === 'server-routed' ? 'Server HD' : 'Carrier'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setPairingOpen(true)}
+              aria-label="Phone pairing"
+              className="liquid-glass-orb w-9 h-9 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF]"
+            >
+              <Link2 className="w-4 h-4" />
             </button>
 
             <a
@@ -651,6 +689,21 @@ export default function App() {
         unreadMessagesCount={unreadMessagesCount}
         onFloatingAction={handleMobileFloatingAction}
       />
+
+      {/* Phone pairing sheet */}
+      {pairingOpen && (
+        <PairingSheet
+          deviceName={device?.name}
+          deviceId={device?.id}
+          onPairAgain={() =>
+            void closeSession('Ready for a new phone. Enter the fresh 6-digit code shown there.')
+          }
+          onUnpair={() =>
+            void closeSession('Unpaired. Enter the 6-digit code on your phone to pair again.')
+          }
+          onClose={() => setPairingOpen(false)}
+        />
+      )}
 
       {/* Incoming Call Overlay */}
       {incomingCall && (

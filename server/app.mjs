@@ -670,6 +670,11 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         if (req.method === 'GET' && pathname === '/api/state') {
           return sendJson(res, 200, statePayload({ time: timeLabel(), serverTime: new Date().toISOString() }, scope));
         }
+        if (req.method === 'POST' && pathname === '/api/pair/logout') {
+          if (auth.session) store.deleteSession(auth.session.token);
+          broadcastState();
+          return sendJson(res, 200, { ok: true });
+        }
         if (req.method === 'GET' && pathname === '/api/events') {
           res.writeHead(200, {
             'content-type': 'text/event-stream; charset=utf-8',

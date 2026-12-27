@@ -4,11 +4,12 @@ import { KeyRound, Radio, Download } from 'lucide-react';
 interface UnlockScreenProps {
   onUnlocked: (code: string) => Promise<void>;
   error?: string | null;
+  hint?: string | null;
 }
 
 const CODE_LENGTH = 6;
 
-export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
+export function UnlockScreen({ onUnlocked, error, hint }: UnlockScreenProps) {
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -61,6 +62,9 @@ export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
           />
         </div>
 
+        {hint && !error && (
+          <p className="text-[12.5px] font-medium text-[#636366] dark:text-[#AEAEB2]">{hint}</p>
+        )}
         {error && (
           <p role="alert" className="text-[12.5px] font-medium text-[#FF3B30]">
             {error}

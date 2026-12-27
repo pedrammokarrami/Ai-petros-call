@@ -137,6 +137,29 @@ try {
   await lockedPage.getByText('Paired message from the phone').first().waitFor({ timeout: 10000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-unlocked.png') });
 
+  // The pairing sheet offers unpair and pair again, and unpairing returns to the lock screen.
+  const sessionToken = await lockedPage.evaluate(() => window.localStorage.getItem('petros.token'));
+  assert.ok(sessionToken, 'the paired browser should hold a session token');
+  await lockedPage.getByRole('button', { name: 'Phone pairing' }).click();
+  const pairingDialog = lockedPage.getByRole('dialog', { name: 'Phone pairing' });
+  await pairingDialog.waitFor({ timeout: 10000 });
+  await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-pairing-sheet.png') });
+  await pairingDialog.getByRole('button', { name: 'Unpair' }).click();
+  await lockedPage.getByText('Relay is locked').waitFor({ timeout: 15000 });
+
+  // The old session is gone on the server too.
+  const staleState = await fetch(`${lockedBase}/api/state`, {
+    headers: { authorization: `Bearer ${sessionToken}` },
+  });
+  assert.equal(staleState.status, 401);
+
+  // Entering a fresh code pairs the phone again and its messages come back.
+  await lockedPage.getByLabel('Pair code').fill(pairCode(deviceSecret));
+  await lockedPage.getByRole('button', { name: 'Unlock' }).click();
+  await lockedPage.getByRole('button', { name: /Messages/ }).first().click();
+  await lockedPage.getByText('Paired message from the phone').first().waitFor({ timeout: 10000 });
+  await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-repaired.png') });
+
   assert.deepEqual(errors, [], `console errors: ${errors.join(' | ')}`);
   console.log('ui smoke PASS');
 } finally {
