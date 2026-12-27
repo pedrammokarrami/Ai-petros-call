@@ -11,7 +11,12 @@ export function digitsOf(raw) {
 function samePhone(a, b) {
   const da = digitsOf(a);
   const db = digitsOf(b);
-  if (!da || !db) return false;
+  // Sender IDs such as "ADLIRAN" or "MCI shop" have no digits; compare them as text.
+  if (!da || !db) {
+    const sa = String(a ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    const sb = String(b ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+    return sa.length > 0 && sa === sb;
+  }
   if (da === db) return true;
   const ta = da.length > 10 ? da.slice(-10) : da;
   const tb = db.length > 10 ? db.slice(-10) : db;
@@ -195,14 +200,48 @@ export function createStore({ dataDir, seed, logger = console }) {
     return devices;
   }
 
+  // Messages imported or received live carry their epoch in the id ("m-<ms>-…"), so
+  // threads that share a contact can be merged back into real chronological order.
+  function mergeMessages(lists) {
+    const seen = new Set();
+    const epochOf = (message) => {
+      const match = /^m-(\d{10,})-/.exec(String(message?.id || ''));
+      return match ? Number(match[1]) : null;
+    };
+    const withEpoch = [];
+    const withoutEpoch = [];
+    let order = 0;
+    for (const list of lists) {
+      for (const message of list || []) {
+        if (!message || seen.has(message.id)) continue;
+        seen.add(message.id);
+        const epoch = epochOf(message);
+        const entry = { message, epoch, order: order++ };
+        if (epoch === null) withoutEpoch.push(entry);
+        else withEpoch.push(entry);
+      }
+    }
+    withEpoch.sort((a, b) => a.epoch - b.epoch || a.order - b.order);
+    return [...withEpoch, ...withoutEpoch].map((entry) => entry.message);
+  }
+
+  function absorbThread(target, source) {
+    target.messages = mergeMessages([source.messages, target.messages]);
+    target.unreadCount = (target.unreadCount || 0) + (source.unreadCount || 0);
+    target.pinned = Boolean(target.pinned || source.pinned);
+  }
+
   // A reinstalled phone gets a fresh device token; the old token's threads, calls,
   // sessions and queued commands follow it so the paired web app keeps working.
   function mergeDevices(oldTokens, newToken) {
     const s = load();
     const tokens = [...new Set(oldTokens)].filter((token) => token && token !== newToken);
-    if (!tokens.length || !s.devices.some((d) => d.token === newToken)) return { merged: 0, failedCommands: 0 };
+    if (!tokens.length || !s.devices.some((d) => d.token === newToken)) {
+      return { merged: 0, failedCommands: 0, duplicatesCollapsed: 0 };
+    }
     let merged = 0;
     let failedCommands = 0;
+    let duplicatesCollapsed = 0;
     const now = Date.now();
     for (const oldToken of tokens) {
       for (const oldThread of s.threads.filter((t) => t.deviceId === oldToken)) {
@@ -210,15 +249,7 @@ export function createStore({ dataDir, seed, logger = console }) {
           (t) => t !== oldThread && t.deviceId === newToken && samePhone(t.phone, oldThread.phone),
         );
         if (target) {
-          const seen = new Set(target.messages.map((m) => m.id));
-          const mergedMessages = [...target.messages];
-          oldThread.messages.forEach((message, index) => {
-            if (seen.has(message.id)) return;
-            seen.add(message.id);
-            mergedMessages.splice(Math.min(index, mergedMessages.length), 0, message);
-          });
-          target.messages = mergedMessages;
-          target.unreadCount = (target.unreadCount || 0) + (oldThread.unreadCount || 0);
+          absorbThread(target, oldThread);
           s.threads.splice(s.threads.indexOf(oldThread), 1);
         } else {
           oldThread.deviceId = newToken;
@@ -250,8 +281,21 @@ export function createStore({ dataDir, seed, logger = console }) {
       if (index !== -1) s.devices.splice(index, 1);
       merged += 1;
     }
+    // Older builds started a new thread for sender ids without digits on every sync;
+    // fold all threads that now share a contact back into one.
+    const kept = [];
+    for (const thread of s.threads.filter((t) => t.deviceId === newToken)) {
+      const target = kept.find((t) => samePhone(t.phone, thread.phone));
+      if (!target) {
+        kept.push(thread);
+        continue;
+      }
+      absorbThread(target, thread);
+      s.threads.splice(s.threads.indexOf(thread), 1);
+      duplicatesCollapsed += 1;
+    }
     save();
-    return { merged, failedCommands };
+    return { merged, failedCommands, duplicatesCollapsed };
   }
 
   function listDevices() {

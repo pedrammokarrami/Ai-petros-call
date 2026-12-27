@@ -606,7 +606,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         const result = store.mergeDevices(stale.map((device) => device.token), deviceId);
         store.updateDevice(deviceId, { hardwareId, secret, name });
         logger.log(
-          `pair: merged ${result.merged} older device(s) into ${deviceId} (${result.failedCommands} stale command(s) failed)`,
+          `pair: merged ${result.merged} older device(s) into ${deviceId} (${result.failedCommands} stale command(s) failed, ${result.duplicatesCollapsed} duplicate thread(s) collapsed)`,
         );
         broadcastState();
       }

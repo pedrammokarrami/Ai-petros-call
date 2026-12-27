@@ -717,6 +717,109 @@ test('a reinstalled phone takes over its old pairing, threads and queue by hardw
   }
 });
 
+test('messages from an alphanumeric sender id stay in one thread, and a reinstall collapses duplicates', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const oldSecret = 'a'.repeat(32);
+  const newSecret = 'b'.repeat(32);
+  const oldId = 'android-alphaold1';
+  const newId = 'android-alphanew2';
+  const signDevice = (key, body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', key).update(body).update(timestamp).digest('hex');
+    return { 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  const signedPost = (pathname, payload, key) => {
+    const body = JSON.stringify(payload);
+    return fetch(`${s.base}${pathname}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signDevice(key, body) },
+      body,
+    });
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId: oldId, secret: oldSecret, name: 'Android phone (23028RNCAG)' }),
+    });
+    // Three messages from the same sender id create one thread, not three.
+    for (const [index, message] of ['one', 'two', 'three'].entries()) {
+      await signedPost(
+        '/api/inbox',
+        {
+          event: 'sms:import',
+          deviceId: oldId,
+          payload: {
+            messages: [
+              { id: String(index + 1), sender: 'ADLIRAN', message, at: 1700000000000 + index * 1000, direction: 'in' },
+            ],
+          },
+        },
+        oldSecret,
+      );
+    }
+    await signedPost(
+      '/api/inbox',
+      {
+        event: 'sms:received',
+        deviceId: oldId,
+        payload: { messageId: '1700000003000-ADLIRAN-9', sender: 'ADLIRAN', message: 'four' },
+      },
+      oldSecret,
+    );
+    let state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.equal(state.threads.length, 1, 'the alphanumeric sender id maps to one conversation');
+    assert.equal(state.threads[0].messages.length, 4);
+
+    // Simulate the duplicates an older build created: a second thread for the same sender.
+    const raw = s.app.store.load();
+    raw.threads.push({
+      id: 'th-duplicate1',
+      deviceId: oldId,
+      name: 'ADLIRAN',
+      phone: 'ADLIRAN',
+      pinned: false,
+      unreadCount: 0,
+      lastTimestamp: 'x',
+      routeMode: 'server-routed',
+      messages: [{ id: 'm-1700000010000-ADLIRAN-1', sender: 'them', text: 'five', timestamp: 'x' }],
+    });
+    s.app.store.save();
+
+    // The reinstalled phone registers with a new token and a hardware id: the old
+    // device's threads move over and the duplicate threads collapse into one.
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId: newId, secret: newSecret, name: 'Android phone (23028RNCAG)', hardwareId: 'hw-alpha1' }),
+    });
+    for (const [index, message] of ['one', 'two', 'three'].entries()) {
+      await signedPost(
+        '/api/inbox',
+        {
+          event: 'sms:import',
+          deviceId: newId,
+          payload: {
+            messages: [
+              { id: String(index + 1), sender: 'ADLIRAN', message, at: 1700000000000 + index * 1000, direction: 'in' },
+            ],
+          },
+        },
+        newSecret,
+      );
+    }
+    state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.equal(state.threads.length, 1, 'duplicates collapse into one conversation on the new phone');
+    assert.deepEqual(
+      state.threads[0].messages.map((m) => m.text),
+      ['one', 'two', 'three', 'four', 'five'],
+      'duplicate messages are kept once, in order, and live ones are kept',
+    );
+  } finally {
+    await s.stop();
+  }
+});
+
 test('sending a message stores it and produces the demo reply', async () => {
   const s = await startServer();
   try {
