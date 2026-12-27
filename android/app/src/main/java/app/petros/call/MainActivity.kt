@@ -106,8 +106,18 @@ private fun PetrosCallScreen() {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) { Uploader.register(ctx.applicationContext) }
                 Prefs.setRegistered(ctx, ok)
+                var synced = false
+                if (ok) {
+                    synced = withContext(Dispatchers.IO) {
+                        HistorySync.needsSync(ctx.applicationContext) && HistorySync.sync(ctx.applicationContext)
+                    }
+                }
                 testing = false
-                message = if (ok) "This phone is registered with the server" else "Could not register — check the server address"
+                message = when {
+                    !ok -> "Could not register — check the server address"
+                    synced -> "Phone registered and history sent to the server"
+                    else -> "This phone is registered with the server"
+                }
                 revision++
             }
         }
@@ -204,8 +214,20 @@ private fun PetrosCallScreen() {
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(10.dp))
-            OutlinedButton(onClick = { registerDevice(true) }, enabled = !testing) {
-                Text(if (registered) "Register again" else "Register this phone")
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = { registerDevice(true) }, enabled = !testing) {
+                    Text(if (registered) "Register again" else "Register")
+                }
+                OutlinedButton(onClick = {
+                    message = "Sending SMS and call history…"
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            HistorySync.sync(ctx.applicationContext)
+                        }
+                        message = if (ok) "History sent to the server" else "History sync failed — will retry"
+                        revision++
+                    }
+                }) { Text("Sync history") }
             }
         }
 

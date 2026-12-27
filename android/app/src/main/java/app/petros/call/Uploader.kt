@@ -36,7 +36,7 @@ object Uploader {
     }
 
     /** Returns the HTTP status code, or -1 when the request could not be made. */
-    fun post(ctx: Context, body: String): Int {
+    fun sendSigned(ctx: Context, body: String): Int {
         val target = inboxUrl(Prefs.serverUrl(ctx))
         if (target.isEmpty()) return -1
         val timestamp = (System.currentTimeMillis() / 1000).toString()
@@ -98,7 +98,7 @@ object Uploader {
         val pending = Prefs.pending(ctx)
         if (pending.isEmpty()) return
         for (event in pending) {
-            val code = post(ctx, event.body)
+            val code = sendSigned(ctx, event.body)
             if (code in 200..299) {
                 Prefs.updateEvent(ctx, event.id, "sent", event.attempts + 1)
                 Prefs.setLastResult(ctx, "Sent ${event.label}")

@@ -88,7 +88,7 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 | GET | `/api/apk` | none | the latest Android APK (`petros-call.apk`, published to the server on deploy) |
 | POST | `/api/pair/register` | none | `{deviceId, secret, name?}` — the Android app registers itself for pairing |
 | POST | `/api/pair` | none | `{code}` — the 6-digit code shown on the phone → `{token, deviceId, name}` |
-| POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`), the Petros Call Android app's `call:incoming` / `call:ended` events, or a flat `{from, text}` |
+| POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`), the Petros Call Android app's `call:incoming` / `call:ended` events, its history uploads (`sms:import`, `call:import`), or a flat `{from, text}` |
 | POST | `/api/threads` | token | `{id?, name, phone, contactId?}` open or create a thread |
 | POST | `/api/threads/:id/read` · `/pin` | token | clear unread · toggle pin |
 | DELETE | `/api/threads/:id` | token | delete a thread |

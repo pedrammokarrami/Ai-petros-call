@@ -374,6 +374,88 @@ test('a phone pairs the web app with its rotating 6-digit code; each session see
   }
 });
 
+test('history import fills the paired inbox with old SMS and the call log, without duplicates', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = 'c'.repeat(32);
+  const deviceId = 'android-history1';
+  const signBody = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  const post = async (payload) => {
+    const body = JSON.stringify(payload);
+    return fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signBody(body) },
+      body,
+    });
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'History phone' }),
+    });
+
+    const smsImport = {
+      event: 'sms:import',
+      deviceId,
+      payload: {
+        messages: [
+          { id: '1', sender: '+15551110000', message: 'old question', at: 1700000000000, direction: 'in' },
+          { id: '2', sender: '+15551110000', message: 'old answer', at: 1700000060000, direction: 'out' },
+        ],
+      },
+    };
+    const first = await (await post(smsImport)).json();
+    assert.equal(first.ok, true);
+    assert.equal(first.imported, 2);
+    const again = await (await post(smsImport)).json();
+    assert.equal(again.imported, 0, 'importing the same history twice adds nothing');
+    assert.equal(again.skipped, 2);
+
+    const callImport = {
+      event: 'call:import',
+      deviceId,
+      payload: {
+        calls: [
+          { id: 7, number: '+15551110000', direction: 'missed', at: 1700000100000, durationSec: 0 },
+          { id: 8, number: '+15552220000', direction: 'outgoing', at: 1700000200000, durationSec: 55 },
+        ],
+      },
+    };
+    const calls = await (await post(callImport)).json();
+    assert.equal(calls.imported, 2);
+    assert.equal((await (await post(callImport)).json()).imported, 0);
+
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const state = await (
+      await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer ${pair.token}` } })
+    ).json();
+    assert.equal(state.threads.length, 1);
+    const messages = state.threads[0].messages;
+    assert.equal(messages.length, 2);
+    assert.equal(messages[0].sender, 'them');
+    assert.equal(messages[0].text, 'old question');
+    assert.equal(messages[1].sender, 'me');
+    assert.equal(messages[1].status, 'Delivered');
+    assert.equal(state.calls.length, 2);
+    const missed = state.calls.find((c) => c.direction === 'missed');
+    assert.ok(missed);
+    const outgoing = state.calls.find((c) => c.direction === 'outgoing');
+    assert.equal(outgoing.durationSec, 55);
+  } finally {
+    await s.stop();
+  }
+});
+
 test('sending a message stores it and produces the demo reply', async () => {
   const s = await startServer();
   try {

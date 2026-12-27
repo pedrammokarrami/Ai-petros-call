@@ -231,7 +231,7 @@ export function createStore({ dataDir, seed, logger = console }) {
 
   // Incoming calls reported by the Android app: a "call:incoming" event opens the
   // record and a "call:ended" event closes it as answered or missed.
-  function recordCall({ callId, phone, name, startedAt, endedAt, answered, durationSec, deviceId }) {
+  function recordCall({ callId, phone, name, startedAt, endedAt, answered, durationSec, deviceId, direction }) {
     const s = load();
     let entry = callId ? s.calls.find((c) => c.id === callId) : null;
     if (!entry) {
@@ -241,7 +241,7 @@ export function createStore({ dataDir, seed, logger = console }) {
         phone: phone || 'unknown',
         name: name || phone || 'unknown',
         startedAt: startedAt || new Date().toISOString(),
-        direction: 'incoming',
+        direction: direction || 'incoming',
         answered: false,
         durationSec: 0,
       };
@@ -249,16 +249,21 @@ export function createStore({ dataDir, seed, logger = console }) {
     } else {
       if (name) entry.name = name;
       if (deviceId && !entry.deviceId) entry.deviceId = deviceId;
+      if (direction) entry.direction = direction;
     }
     if (endedAt !== undefined || answered !== undefined || durationSec !== undefined) {
       entry.endedAt = endedAt || new Date().toISOString();
       if (typeof answered === 'boolean') entry.answered = answered;
       if (Number.isFinite(durationSec)) entry.durationSec = Math.max(0, Math.round(durationSec));
-      entry.direction = entry.answered ? 'incoming' : 'missed';
+      if (!direction) entry.direction = entry.answered ? 'incoming' : 'missed';
     }
-    if (s.calls.length > 100) s.calls.length = 100;
+    if (s.calls.length > 500) s.calls.length = 500;
     save();
     return entry;
+  }
+
+  function getCall(callId) {
+    return load().calls.find((c) => c.id === callId) || null;
   }
 
   function deleteCall(callId) {
@@ -300,6 +305,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     getSession,
     listCalls,
     recordCall,
+    getCall,
     deleteCall,
   };
 }

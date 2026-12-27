@@ -38,6 +38,9 @@ class ListenerService : Service() {
                     val ok = runCatching { Uploader.register(applicationContext) }.getOrDefault(false)
                     if (ok) Prefs.setRegistered(applicationContext, true)
                 }
+                if (Prefs.registered(applicationContext) && HistorySync.needsSync(applicationContext)) {
+                    runCatching { HistorySync.sync(applicationContext) }
+                }
                 runCatching { Uploader.flush(applicationContext) }
                 delay(2000)
             }

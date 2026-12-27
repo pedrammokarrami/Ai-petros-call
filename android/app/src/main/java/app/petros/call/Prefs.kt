@@ -66,6 +66,12 @@ object Prefs {
         sp(ctx).edit().putBoolean("registered", value).apply()
     }
 
+    fun lastHistorySync(ctx: Context): Long = sp(ctx).getLong("history_sync_at", 0L)
+
+    fun setLastHistorySync(ctx: Context, value: Long) {
+        sp(ctx).edit().putLong("history_sync_at", value).apply()
+    }
+
     fun enabled(ctx: Context): Boolean = sp(ctx).getBoolean("enabled", false)
 
     fun setEnabled(ctx: Context, value: Boolean) {

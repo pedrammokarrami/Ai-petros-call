@@ -337,6 +337,103 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     clearFailures(ip);
     const scopeDevice = device ? device.token : deviceId || undefined;
 
+    const toMillis = (value) => {
+      if (typeof value === 'number' && Number.isFinite(value)) return value;
+      const numeric = Number(value);
+      if (value !== undefined && value !== null && value !== '' && Number.isFinite(numeric)) return numeric;
+      const parsed = Date.parse(String(value ?? ''));
+      return Number.isNaN(parsed) ? Date.now() : parsed;
+    };
+    const isoOf = (ms) => new Date(ms).toISOString();
+    const stableId = (parts) =>
+      crypto.createHash('sha1').update(parts.join('|')).digest('hex').slice(0, 16);
+
+    // History uploaded once by the phone after pairing: existing SMS and call log.
+    if (body.event === 'sms:import' || body.event === 'call:import') {
+      const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
+      let imported = 0;
+      let skipped = 0;
+      if (body.event === 'sms:import') {
+        const messages = Array.isArray(payload.messages) ? payload.messages.slice(0, 500) : [];
+        if (!messages.length) return sendJson(res, 400, { ok: false, error: 'no messages to import' });
+        const ordered = [...messages].sort((a, b) => toMillis(a?.at) - toMillis(b?.at));
+        for (const item of ordered) {
+          const address = String(item?.sender ?? item?.address ?? '').trim();
+          const text = String(item?.message ?? item?.body ?? '');
+          if (!address || !text) {
+            skipped += 1;
+            continue;
+          }
+          const at = toMillis(item.at);
+          const outbound = String(item.direction) === 'out';
+          const messageId = item.id
+            ? `m-${String(item.id)}`
+            : `m-${stableId([address, String(at), text, outbound ? 'out' : 'in'])}`;
+          const thread =
+            store.findThreadByPhone(address, scopeDevice) ||
+            store.openThread({ name: contactNameFor(address), phone: address, deviceId: scopeDevice });
+          if (thread.messages.some((m) => m.id === messageId)) {
+            skipped += 1;
+            continue;
+          }
+          store.appendMessage(
+            thread.id,
+            {
+              id: messageId,
+              sender: outbound ? 'me' : 'them',
+              text,
+              timestamp: timeLabel(at),
+              ...(outbound ? { status: 'Delivered' } : {}),
+            },
+            { unread: false },
+          );
+          imported += 1;
+        }
+      } else {
+        const calls = Array.isArray(payload.calls) ? payload.calls.slice(0, 500) : [];
+        if (!calls.length) return sendJson(res, 400, { ok: false, error: 'no calls to import' });
+        for (const item of calls) {
+          const number = String(item?.number ?? item?.phone ?? '').trim();
+          if (!number) {
+            skipped += 1;
+            continue;
+          }
+          const at = toMillis(item.at ?? item.startedAt);
+          const durationSec = Number.isFinite(Number(item.durationSec)) ? Number(item.durationSec) : 0;
+          const direction = ['incoming', 'outgoing', 'missed'].includes(item.direction)
+            ? item.direction
+            : 'incoming';
+          const callId = item.id ? `calllog-${String(item.id)}` : `callimp-${stableId([number, String(at)])}`;
+          const already = store.getCall(callId) || store.listCalls({ deviceId: scopeDevice }).some((call) => {
+            if (call.deviceId !== scopeDevice) return false;
+            const sameNumber = String(call.phone).replace(/[^\d]/g, '') === number.replace(/[^\d]/g, '');
+            if (!sameNumber) return false;
+            const started = Date.parse(call.startedAt);
+            return Number.isFinite(started) && Math.abs(started - at) < 90_000;
+          });
+          if (already) {
+            skipped += 1;
+            continue;
+          }
+          store.recordCall({
+            callId,
+            deviceId: scopeDevice,
+            phone: number,
+            name: item.name || contactLookup(number) || number,
+            startedAt: isoOf(at),
+            endedAt: isoOf(at + Math.max(0, durationSec) * 1000),
+            answered: direction !== 'missed',
+            durationSec,
+            direction,
+          });
+          imported += 1;
+        }
+      }
+      if (imported) broadcastState();
+      logger.log(`import: ${body.event} imported ${imported}, skipped ${skipped}`);
+      return sendJson(res, 200, { ok: true, imported, skipped });
+    }
+
     const inbound = normalizeInbound(body);
     if (!inbound) {
       const call = normalizeCallEvent(body);
