@@ -57,6 +57,30 @@ object Prefs {
         return created
     }
 
+    /** Stable across reinstalls (same signing key): lets the server keep this phone's pairing. */
+    fun hardwareId(ctx: Context): String {
+        val existing = sp(ctx).getString("hardware_id", null)
+        if (!existing.isNullOrEmpty()) return existing
+        val androidId = try {
+            android.provider.Settings.Secure.getString(
+                ctx.contentResolver,
+                android.provider.Settings.Secure.ANDROID_ID,
+            )
+        } catch (_: Exception) {
+            null
+        }
+        val created = if (!androidId.isNullOrEmpty()) "hw-$androidId"
+        else "hw-${UUID.randomUUID().toString().take(16)}"
+        sp(ctx).edit().putString("hardware_id", created).apply()
+        return created
+    }
+
+    fun hardwareSent(ctx: Context): Boolean = sp(ctx).getBoolean("hardware_sent", false)
+
+    fun setHardwareSent(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean("hardware_sent", value).apply()
+    }
+
     fun deviceName(ctx: Context): String =
         sp(ctx).getString("device_name", null) ?: "Android phone (${android.os.Build.MODEL ?: "device"})"
 

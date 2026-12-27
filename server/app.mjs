@@ -544,6 +544,17 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     }
     const ok = body.ok !== false;
     const error = typeof body.error === 'string' && body.error.trim() ? body.error.trim().slice(0, 200) : undefined;
+    // A carrier delivery report for an SMS the phone already reported as sent.
+    if (body.delivered === true && ok && command.kind === 'sms' && command.threadId && command.messageId) {
+      const thread = store.getThread(command.threadId);
+      const message = thread?.messages.find((m) => m.id === command.messageId);
+      if (message && message.status !== 'Failed') {
+        store.updateMessage(thread.id, command.messageId, { status: 'Delivered', error: undefined });
+      }
+      broadcastState();
+      logger.log(`commands: sms ${command.id} delivered`);
+      return sendJson(res, 200, { ok: true });
+    }
     store.finishCommand(command.id, { status: ok ? 'done' : 'failed', ...(error ? { error } : {}) });
     let sendError = null;
     if (command.kind === 'sms' && command.threadId && command.messageId) {
@@ -576,7 +587,30 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       return sendJson(res, 400, { ok: false, error: 'deviceId and secret are required' });
     }
     const name = typeof body?.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 60) : undefined;
-    store.registerDevice({ token: deviceId, platform: 'android', secret, name });
+    const hardwareId = typeof body?.hardwareId === 'string' && body.hardwareId.trim()
+      ? body.hardwareId.trim().slice(0, 80)
+      : undefined;
+    const before = store.listDevices().map((device) => ({ ...device }));
+    store.registerDevice({ token: deviceId, platform: 'android', secret, name, hardwareId });
+    // The same physical phone signing in with a new token (a reinstall) takes over
+    // its earlier threads, calls, sessions and queued commands. Older installs did
+    // not send a hardwareId, so a same-named phone without one is matched too.
+    if (hardwareId) {
+      const stale = before.filter(
+        (device) =>
+          device.token !== deviceId &&
+          (device.hardwareId === hardwareId ||
+            (!device.hardwareId && device.platform === 'android' && name && device.name === name)),
+      );
+      if (stale.length) {
+        const result = store.mergeDevices(stale.map((device) => device.token), deviceId);
+        store.updateDevice(deviceId, { hardwareId, secret, name });
+        logger.log(
+          `pair: merged ${result.merged} older device(s) into ${deviceId} (${result.failedCommands} stale command(s) failed)`,
+        );
+        broadcastState();
+      }
+    }
     clearFailures(ip);
     logger.log(`pair: device registered ${deviceId}`);
     return sendJson(res, 200, { ok: true, deviceId });

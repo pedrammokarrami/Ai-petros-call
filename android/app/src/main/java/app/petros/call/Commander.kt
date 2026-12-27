@@ -1,6 +1,7 @@
 package app.petros.call
 
 import android.Manifest
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -47,14 +48,38 @@ object Commander {
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault()
             }
+            // The server hears the result from the radio (SmsStatusReceiver), not from this call.
+            val requestCode = command.id.hashCode()
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) PendingIntent.FLAG_MUTABLE else 0
+            val base = Intent(ctx, SmsStatusReceiver::class.java)
+                .putExtra(SmsStatusReceiver.EXTRA_COMMAND_ID, command.id)
+                .putExtra(SmsStatusReceiver.EXTRA_PHONE, phone)
+            val sentIntent = PendingIntent.getBroadcast(
+                ctx,
+                requestCode,
+                Intent(base).setAction(SmsStatusReceiver.ACTION_SMS_SENT),
+                flags,
+            )
+            val deliveredIntent = PendingIntent.getBroadcast(
+                ctx,
+                requestCode + 1,
+                Intent(base).setAction(SmsStatusReceiver.ACTION_SMS_DELIVERED),
+                flags,
+            )
             val parts = sms.divideMessage(text)
             if (parts.size > 1) {
-                sms.sendMultipartTextMessage(phone, null, parts, null, null)
+                val sentList = ArrayList<PendingIntent>()
+                val deliveredList = ArrayList<PendingIntent>()
+                repeat(parts.size) {
+                    sentList.add(sentIntent)
+                    deliveredList.add(deliveredIntent)
+                }
+                sms.sendMultipartTextMessage(phone, null, parts, sentList, deliveredList)
             } else {
-                sms.sendTextMessage(phone, null, text, null, null)
+                sms.sendTextMessage(phone, null, text, sentIntent, deliveredIntent)
             }
-            Prefs.setLastResult(ctx, "Sent SMS to $phone")
-            Uploader.ackCommand(ctx, command.id, true)
+            Prefs.setLastResult(ctx, "Sending SMS to $phone…")
         } catch (e: Exception) {
             Prefs.setLastResult(ctx, "SMS to $phone failed: ${e.message ?: "error"}")
             Uploader.ackCommand(ctx, command.id, false, e.message ?: "SMS failed")

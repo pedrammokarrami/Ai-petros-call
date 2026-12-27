@@ -112,6 +112,16 @@ object Uploader {
         }
     }
 
+    /** Reports that the carrier confirmed delivery of an SMS the phone sent. */
+    fun ackDelivered(ctx: Context, id: String) {
+        val payload = JSONObject()
+            .put("deviceId", Prefs.deviceId(ctx))
+            .put("id", id)
+            .put("ok", true)
+            .put("delivered", true)
+        signedPost(ctx, "/api/commands/ack", payload.toString())
+    }
+
     /**
      * Tells the server about this phone (id + secret) so that the rotating 6-digit code
      * can be checked when the user types it in the web app.
@@ -123,6 +133,7 @@ object Uploader {
             .put("deviceId", Prefs.deviceId(ctx))
             .put("secret", Prefs.deviceSecret(ctx))
             .put("name", Prefs.deviceName(ctx))
+            .put("hardwareId", Prefs.hardwareId(ctx))
             .put("platform", "android")
             .toString()
         var connection: HttpURLConnection? = null

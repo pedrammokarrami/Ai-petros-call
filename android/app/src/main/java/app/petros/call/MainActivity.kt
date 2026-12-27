@@ -106,6 +106,7 @@ private fun PetrosCallScreen() {
             scope.launch {
                 val ok = withContext(Dispatchers.IO) { Uploader.register(ctx.applicationContext) }
                 Prefs.setRegistered(ctx, ok)
+                if (ok) Prefs.setHardwareSent(ctx, true)
                 var synced = false
                 if (ok) {
                     synced = withContext(Dispatchers.IO) {

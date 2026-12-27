@@ -606,6 +606,117 @@ test('outbound SMS and calls from the web app are queued for the paired Android 
   }
 });
 
+test('a reinstalled phone takes over its old pairing, threads and queue by hardware id', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const oldSecret = 'f'.repeat(32);
+  const newSecret = '9'.repeat(32);
+  const oldId = 'android-old00001';
+  const newId = 'android-new00002';
+  const signDevice = (key, body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', key).update(body).update(timestamp).digest('hex');
+    return { 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  const signedPost = (pathname, payload, key = newSecret) => {
+    const body = JSON.stringify(payload);
+    return fetch(`${s.base}${pathname}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signDevice(key, body) },
+      body,
+    });
+  };
+  const register = (deviceId, secret, extra = {}) =>
+    fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'Android phone (23028RNCAG)', ...extra }),
+    });
+  try {
+    // The old install (no hardwareId yet) registers, imports a thread and pairs the web app.
+    await register(oldId, oldSecret);
+    const oldBody = JSON.stringify({
+      event: 'sms:import',
+      deviceId: oldId,
+      payload: {
+        messages: [{ id: '1', sender: '+15551230000', message: 'come home', at: 1700000000000, direction: 'in' }],
+      },
+    });
+    await fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signDevice(oldSecret, oldBody) },
+      body: oldBody,
+    });
+    const session = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(oldSecret) }),
+      })
+    ).json();
+    const auth = { authorization: `Bearer ${session.token}`, 'content-type': 'application/json' };
+    const initial = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    const threadId = initial.threads[0].id;
+
+    // One SMS is queued and goes stale before the phone comes back; a second is fresh.
+    await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ threadId, text: 'queued while offline' }),
+    });
+    const raw = s.app.store.load();
+    const staleCommand = raw.commands.find((c) => c.text === 'queued while offline');
+    staleCommand.createdAt = new Date(Date.now() - 10 * 60 * 1000).toISOString();
+    s.app.store.save();
+    await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ threadId, text: 'fresh command' }),
+    });
+
+    // The reinstalled app registers with a new token, the same phone name and its hardware id.
+    const reinstall = await register(newId, newSecret, { hardwareId: 'hw-abc123456789' });
+    assert.equal(reinstall.status, 200);
+
+    // The existing browser session now points at the new phone and still sees the thread.
+    const state = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(state.device.id, newId, 'the web session follows the reinstalled phone');
+    assert.equal(state.threads.length, 1);
+    const messages = state.threads[0].messages;
+    const stale = messages.find((m) => m.text === 'queued while offline');
+    assert.equal(stale.status, 'Failed', 'an SMS nobody sent before the identity change is reported failed');
+    assert.match(stale.error, /offline/);
+    assert.equal(messages.find((m) => m.text === 'fresh command').status, 'Sending');
+
+    const devices = s.app.store.listDevices();
+    assert.equal(devices.some((d) => d.token === oldId), false, 'the old device token is retired');
+    assert.equal(devices.find((d) => d.token === newId).hardwareId, 'hw-abc123456789');
+
+    // The new phone gets the fresh command and the delivery report marks it Delivered.
+    const polled = await (await signedPost('/api/commands/poll', { deviceId: newId })).json();
+    assert.equal(polled.commands.length, 1);
+    assert.equal(polled.commands[0].text, 'fresh command');
+    await signedPost('/api/commands/ack', { deviceId: newId, id: polled.commands[0].id, ok: true });
+    let after = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(
+      after.threads[0].messages.find((m) => m.text === 'fresh command').status,
+      'Server-Routed',
+    );
+    await signedPost('/api/commands/ack', {
+      deviceId: newId,
+      id: polled.commands[0].id,
+      ok: true,
+      delivered: true,
+    });
+    after = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(
+      after.threads[0].messages.find((m) => m.text === 'fresh command').status,
+      'Delivered',
+    );
+  } finally {
+    await s.stop();
+  }
+});
+
 test('sending a message stores it and produces the demo reply', async () => {
   const s = await startServer();
   try {

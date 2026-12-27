@@ -34,9 +34,12 @@ class ListenerService : Service() {
         registerCallReceiver()
         scope.launch {
             while (isActive) {
-                if (!Prefs.registered(applicationContext)) {
+                if (!Prefs.registered(applicationContext) || !Prefs.hardwareSent(applicationContext)) {
                     val ok = runCatching { Uploader.register(applicationContext) }.getOrDefault(false)
-                    if (ok) Prefs.setRegistered(applicationContext, true)
+                    if (ok) {
+                        Prefs.setRegistered(applicationContext, true)
+                        Prefs.setHardwareSent(applicationContext, true)
+                    }
                 }
                 if (Prefs.registered(applicationContext) && HistorySync.needsSync(applicationContext)) {
                     runCatching { HistorySync.sync(applicationContext) }

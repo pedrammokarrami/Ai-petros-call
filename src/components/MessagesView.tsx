@@ -14,6 +14,9 @@ import {
   Mic,
   X,
   CheckCheck,
+  Check,
+  Clock,
+  AlertCircle,
 } from 'lucide-react';
 import type { Contact, MessageAttachment, MessageThread, RouteMode } from '../types';
 import { sortAndFilterThreads } from '../utils/phoneLogic';
@@ -468,14 +471,21 @@ export function MessagesView({
                                 : 'text-[#636366] dark:text-[#AEAEB2]'
                             }`}
                           >
-                            <CheckCheck
-                              className={`w-3 h-3 ${
-                                msg.status === 'Failed'
-                                  ? 'text-[#FF3B30]'
-                                  : 'text-[#007AFF] dark:text-[#0A84FF]'
-                              }`}
-                              aria-hidden="true"
-                            />
+                            {msg.status === 'Failed' ? (
+                              <AlertCircle className="w-3 h-3 text-[#FF3B30]" aria-hidden="true" />
+                            ) : msg.status === 'Sending' ? (
+                              <Clock className="w-3 h-3 text-[#8E8E93]" aria-hidden="true" />
+                            ) : msg.status === 'Delivered' || msg.status === 'Read' ? (
+                              <CheckCheck
+                                className="w-3 h-3 text-[#007AFF] dark:text-[#0A84FF]"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Check
+                                className="w-3 h-3 text-[#007AFF] dark:text-[#0A84FF]"
+                                aria-hidden="true"
+                              />
+                            )}
                             {msg.status}
                           </span>
                         </>

@@ -167,7 +167,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     return true;
   }
 
-  function registerDevice({ token, platform, sandbox, secret, name }) {
+  function registerDevice({ token, platform, sandbox, secret, name, hardwareId }) {
     if (!token) return null;
     const devices = load().devices;
     const existing = devices.find((d) => d.token === token);
@@ -177,6 +177,7 @@ export function createStore({ dataDir, seed, logger = console }) {
         ...(typeof sandbox === 'boolean' ? { sandbox } : {}),
         ...(secret ? { secret } : {}),
         ...(name ? { name } : {}),
+        ...(hardwareId ? { hardwareId } : {}),
         seenAt: new Date().toISOString(),
       });
     } else {
@@ -186,11 +187,71 @@ export function createStore({ dataDir, seed, logger = console }) {
         sandbox: Boolean(sandbox),
         ...(secret ? { secret } : {}),
         ...(name ? { name } : {}),
+        ...(hardwareId ? { hardwareId } : {}),
         seenAt: new Date().toISOString(),
       });
     }
     save();
     return devices;
+  }
+
+  // A reinstalled phone gets a fresh device token; the old token's threads, calls,
+  // sessions and queued commands follow it so the paired web app keeps working.
+  function mergeDevices(oldTokens, newToken) {
+    const s = load();
+    const tokens = [...new Set(oldTokens)].filter((token) => token && token !== newToken);
+    if (!tokens.length || !s.devices.some((d) => d.token === newToken)) return { merged: 0, failedCommands: 0 };
+    let merged = 0;
+    let failedCommands = 0;
+    const now = Date.now();
+    for (const oldToken of tokens) {
+      for (const oldThread of s.threads.filter((t) => t.deviceId === oldToken)) {
+        const target = s.threads.find(
+          (t) => t !== oldThread && t.deviceId === newToken && samePhone(t.phone, oldThread.phone),
+        );
+        if (target) {
+          const seen = new Set(target.messages.map((m) => m.id));
+          const mergedMessages = [...target.messages];
+          oldThread.messages.forEach((message, index) => {
+            if (seen.has(message.id)) return;
+            seen.add(message.id);
+            mergedMessages.splice(Math.min(index, mergedMessages.length), 0, message);
+          });
+          target.messages = mergedMessages;
+          target.unreadCount = (target.unreadCount || 0) + (oldThread.unreadCount || 0);
+          s.threads.splice(s.threads.indexOf(oldThread), 1);
+        } else {
+          oldThread.deviceId = newToken;
+        }
+      }
+      for (const call of s.calls) if (call.deviceId === oldToken) call.deviceId = newToken;
+      for (const session of s.sessions) if (session.deviceId === oldToken) session.deviceId = newToken;
+      for (const command of s.commands) {
+        if (command.deviceId !== oldToken) continue;
+        const createdAt = Date.parse(command.createdAt || '');
+        if (command.status === 'pending' && (!Number.isFinite(createdAt) || now - createdAt > 120_000)) {
+          // Nobody ran it before the phone changed identity: fail it instead of
+          // sending an old SMS or dialing an old number out of the blue.
+          command.status = 'failed';
+          command.error = 'The phone was offline when this was sent';
+          command.finishedAt = new Date(now).toISOString();
+          const thread = command.threadId ? s.threads.find((t) => t.id === command.threadId) : null;
+          const message = thread?.messages.find((m) => m.id === command.messageId);
+          if (command.kind === 'sms' && message && message.status === 'Sending') {
+            message.status = 'Failed';
+            message.error = command.error;
+          }
+          failedCommands += 1;
+        } else {
+          command.deviceId = newToken;
+        }
+      }
+      const index = s.devices.findIndex((d) => d.token === oldToken);
+      if (index !== -1) s.devices.splice(index, 1);
+      merged += 1;
+    }
+    save();
+    return { merged, failedCommands };
   }
 
   function listDevices() {
@@ -373,6 +434,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     deleteThread,
     registerDevice,
     updateDevice,
+    mergeDevices,
     listDevices,
     getDevice,
     createSession,
