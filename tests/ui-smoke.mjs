@@ -88,7 +88,7 @@ try {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: 'networkidle' });
   await page.getByRole('button', { name: /Messages/ }).first().click();
-  await page.getByText('Elena Rostova').first().waitFor({ timeout: 10000 });
+  await page.getByText('Claire Dubois').first().waitFor({ timeout: 10000 });
   await page.screenshot({ path: path.join(shotsDir, 'phone-messages.png') });
 
   // Locked server: the token-protected instance asks for the access token first.
@@ -100,7 +100,7 @@ try {
   await lockedPage.getByLabel('Access token').fill('ui-token');
   await lockedPage.getByRole('button', { name: 'Unlock' }).click();
   await lockedPage.getByRole('button', { name: /Messages/ }).first().click();
-  await lockedPage.getByText('Elena Rostova').first().waitFor({ timeout: 10000 });
+  await lockedPage.getByText('Claire Dubois').first().waitFor({ timeout: 10000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-unlocked.png') });
 
   assert.deepEqual(errors, [], `console errors: ${errors.join(' | ')}`);
