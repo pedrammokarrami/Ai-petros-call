@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
-import { PhoneIncoming, Sun, Moon, Wifi, Radio } from 'lucide-react';
+import { PhoneIncoming, Sun, Moon, Wifi, Radio, Download } from 'lucide-react';
 import type {
   ActiveCallState,
   AppTab,
@@ -510,8 +510,17 @@ export default function App() {
                     : 'text-[#FF9500]'
                 }`}
               />
-              <span>{globalRouteMode === 'server-routed' ? 'Server HD' : 'Carrier'}</span>
+              <span className="hidden min-[400px]:inline">{globalRouteMode === 'server-routed' ? 'Server HD' : 'Carrier'}</span>
             </button>
+
+            <a
+              href="api/apk"
+              download="petros-call.apk"
+              aria-label="Download Android app"
+              className="liquid-glass-orb w-9 h-9 rounded-full flex items-center justify-center text-[#007AFF] dark:text-[#0A84FF]"
+            >
+              <Download className="w-4 h-4" />
+            </a>
 
             <button
               type="button"

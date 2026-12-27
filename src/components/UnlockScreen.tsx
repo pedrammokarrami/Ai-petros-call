@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { KeyRound, Radio } from 'lucide-react';
+import { KeyRound, Radio, Download } from 'lucide-react';
 
 interface UnlockScreenProps {
   onUnlocked: (code: string) => Promise<void>;
@@ -74,6 +74,15 @@ export function UnlockScreen({ onUnlocked, error }: UnlockScreenProps) {
         >
           {busy ? 'Unlocking…' : 'Unlock'}
         </button>
+
+        <a
+          href="api/apk"
+          download="petros-call.apk"
+          className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] underline-offset-4 hover:underline"
+        >
+          <Download className="w-4 h-4" aria-hidden="true" />
+          Download the Android app (APK)
+        </a>
       </form>
     </div>
   );

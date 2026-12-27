@@ -11,6 +11,7 @@ import {
   Search,
   SquarePen,
   Plus,
+  Download,
 } from 'lucide-react';
 import type { AppTab, RouteMode } from '../types';
 
@@ -161,6 +162,15 @@ export function DesktopSidebar({
             <PhoneIncoming className="w-4 h-4 text-[#34C759]" aria-hidden="true" />
             <span>Test Incoming Call</span>
           </button>
+
+          <a
+            href="api/apk"
+            download="petros-call.apk"
+            className="liquid-glass-orb w-full min-h-[44px] px-3.5 py-2 rounded-full text-[13px] font-semibold text-[#1C1C1E] dark:text-[#F2F2F7] flex items-center justify-center gap-2 hover:scale-[1.01] active:scale-[0.98] whitespace-nowrap focus:outline-none focus-visible:ring-2 focus-visible:ring-[#007AFF]"
+          >
+            <Download className="w-4 h-4 text-[#007AFF] dark:text-[#0A84FF]" aria-hidden="true" />
+            <span>Download Android App</span>
+          </a>
         </div>
       </div>
     </aside>

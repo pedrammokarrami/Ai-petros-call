@@ -61,6 +61,11 @@ try {
   await page.goto(base, { waitUntil: 'networkidle' });
   await page.getByText('Relay').first().waitFor({ timeout: 15000 });
 
+  // The APK download button is part of the page.
+  const apkLink = page.getByRole('link', { name: /Download Android/i }).first();
+  await apkLink.waitFor({ timeout: 10000 });
+  assert.match(await apkLink.getAttribute('href'), /api\/apk$/);
+
   // Messages tab shows the seeded conversations from the server.
   await page.getByRole('button', { name: /Messages/ }).first().click();
   await page.getByText('Elena Rostova').first().waitFor({ timeout: 10000 });
@@ -109,6 +114,7 @@ try {
   lockedPage.on('pageerror', (err) => errors.push(err.message));
   await lockedPage.goto(`${lockedBase}/`, { waitUntil: 'domcontentloaded' });
   await lockedPage.getByText('Relay is locked').waitFor({ timeout: 15000 });
+  await lockedPage.getByRole('link', { name: /Download the Android app/i }).waitFor({ timeout: 10000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-locked.png') });
   await lockedPage.getByLabel('Pair code').fill(pairCode(deviceSecret));
   await lockedPage.getByRole('button', { name: 'Unlock' }).click();
