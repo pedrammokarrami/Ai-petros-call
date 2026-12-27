@@ -205,15 +205,23 @@ export default function App() {
     phone,
     routeMode,
     callKind = 'audio',
+    dialOnPhone = true,
   }: {
     contactId?: string;
     name: string;
     phone: string;
     routeMode: RouteMode;
     callKind?: 'audio' | 'video';
+    dialOnPhone?: boolean;
   }) => {
     const contact =
       contacts.find((c) => c.id === contactId) ?? findContactByPhone(contacts, phone);
+    const targetPhone = contact?.phone ?? phone;
+
+    // The paired Android phone with the SIM places the real call (not when answering one).
+    if (dialOnPhone && targetPhone) {
+      api.dial(targetPhone, contact?.name ?? name).catch(() => undefined);
+    }
 
     setIncomingCall(null);
     setActiveCall({
@@ -272,6 +280,7 @@ export default function App() {
       phone: incomingCall.phone,
       routeMode: incomingCall.routeMode,
       callKind: incomingCall.callKind,
+      dialOnPhone: false,
     });
   };
 

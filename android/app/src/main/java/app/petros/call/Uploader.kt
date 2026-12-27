@@ -7,6 +7,15 @@ import java.net.URL
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
+/** One outbound action queued by the paired web app. */
+data class Command(
+    val id: String,
+    val kind: String,
+    val phone: String,
+    val text: String,
+    val callId: String,
+)
+
 /** Posts queued events to the Petros Call server with the official webhook signature. */
 object Uploader {
     private fun base(raw: String): String = raw.trim().trimEnd('/')
@@ -35,15 +44,15 @@ object Uploader {
         }
     }
 
-    /** Returns the HTTP status code, or -1 when the request could not be made. */
-    fun sendSigned(ctx: Context, body: String): Int {
-        val target = inboxUrl(Prefs.serverUrl(ctx))
-        if (target.isEmpty()) return -1
+    /** Posts a signed JSON body; returns the HTTP status code (-1 when unreachable) and the response body. */
+    private fun signedPost(ctx: Context, path: String, body: String): Pair<Int, String> {
+        val root = base(Prefs.serverUrl(ctx))
+        if (root.isEmpty()) return Pair(-1, "")
         val timestamp = (System.currentTimeMillis() / 1000).toString()
         val secret = Prefs.deviceSecret(ctx)
         var connection: HttpURLConnection? = null
         return try {
-            connection = (URL(target).openConnection() as HttpURLConnection).apply {
+            connection = (URL("$root$path").openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
                 connectTimeout = 8000
                 readTimeout = 15000
@@ -54,11 +63,52 @@ object Uploader {
                 setRequestProperty("x-petros-secret", secret)
             }
             connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            connection.responseCode
+            val code = connection.responseCode
+            val stream = if (code in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader()?.use { it.readText() } ?: ""
+            Pair(code, text)
         } catch (_: Exception) {
-            -1
+            Pair(-1, "")
         } finally {
             connection?.disconnect()
+        }
+    }
+
+    /** Returns the HTTP status code, or -1 when the request could not be made. */
+    fun sendSigned(ctx: Context, body: String): Int = signedPost(ctx, "/api/inbox", body).first
+
+    /** Fetches the SMS/call commands the web app queued for this phone. */
+    fun fetchCommands(ctx: Context): List<Command>? {
+        val payload = JSONObject().put("deviceId", Prefs.deviceId(ctx)).toString()
+        val (code, response) = signedPost(ctx, "/api/commands/poll", payload)
+        if (code !in 200..299) return null
+        return try {
+            val commands = JSONObject(response).optJSONArray("commands") ?: return emptyList()
+            (0 until commands.length()).map { index ->
+                val item = commands.getJSONObject(index)
+                Command(
+                    id = item.optString("id"),
+                    kind = item.optString("kind"),
+                    phone = item.optString("phone"),
+                    text = item.optString("text"),
+                    callId = item.optString("callId"),
+                )
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    /** Reports the outcome of a command so the web app can mark the message sent or failed. */
+    fun ackCommand(ctx: Context, id: String, ok: Boolean, error: String? = null) {
+        val payload = JSONObject()
+            .put("deviceId", Prefs.deviceId(ctx))
+            .put("id", id)
+            .put("ok", ok)
+        if (!ok && !error.isNullOrBlank()) payload.put("error", error.take(180))
+        val (code, _) = signedPost(ctx, "/api/commands/ack", payload.toString())
+        if (code !in 200..299) {
+            Prefs.setLastResult(ctx, "Command $id was not acknowledged (HTTP $code)")
         }
     }
 

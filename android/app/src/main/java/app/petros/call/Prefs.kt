@@ -165,11 +165,21 @@ object Prefs {
 
     fun activeCallAnswered(ctx: Context): Boolean = sp(ctx).getBoolean("active_call_answered", false)
 
-    fun beginActiveCall(ctx: Context, callId: String, number: String, startedAt: String) {
+    fun activeCallDirection(ctx: Context): String =
+        sp(ctx).getString("active_call_direction", "incoming") ?: "incoming"
+
+    fun beginActiveCall(
+        ctx: Context,
+        callId: String,
+        number: String,
+        startedAt: String,
+        direction: String = "incoming",
+    ) {
         sp(ctx).edit()
             .putString("active_call_id", callId)
             .putString("active_call_number", number)
             .putString("active_call_started", startedAt)
+            .putString("active_call_direction", direction)
             .putLong("active_call_offhook", 0L)
             .putBoolean("active_call_answered", false)
             .apply()
@@ -185,6 +195,7 @@ object Prefs {
     fun clearActiveCall(ctx: Context) {
         sp(ctx).edit()
             .remove("active_call_id")
+            .remove("active_call_direction")
             .putString("active_call_number", "")
             .putString("active_call_started", "")
             .putLong("active_call_offhook", 0L)

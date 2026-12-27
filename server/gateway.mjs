@@ -103,10 +103,14 @@ export function normalizeCallEvent(body) {
   // the call id is enough to close the record opened by call:incoming.
   if (!phone && !callId) return null;
   const duration = p.durationSec ?? p.duration;
+  const direction = ['incoming', 'outgoing'].includes(String(p.direction))
+    ? String(p.direction)
+    : undefined;
   return {
     event,
     callId,
     phone,
+    direction,
     startedAt: p.startedAt ?? p.started_at ?? p.timestamp ?? new Date().toISOString(),
     endedAt: p.endedAt ?? p.ended_at ?? undefined,
     answered: typeof p.answered === 'boolean' ? p.answered : undefined,

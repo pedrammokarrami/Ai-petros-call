@@ -24,17 +24,39 @@ object CallTracker {
         val callId = "call-${UUID.randomUUID().toString().take(8)}"
         val phone = number?.trim().takeUnless { it.isNullOrEmpty() } ?: "Private"
         val startedAt = TimeUtil.isoNow()
-        Prefs.beginActiveCall(ctx, callId, phone, startedAt)
+        Prefs.beginActiveCall(ctx, callId, phone, startedAt, "incoming")
         val payload = JSONObject()
             .put("callId", callId)
             .put("number", phone)
             .put("startedAt", startedAt)
+            .put("direction", "incoming")
         val envelope = JSONObject()
             .put("id", "evt_${UUID.randomUUID().toString().take(8)}")
             .put("event", "call:incoming")
             .put("deviceId", Prefs.deviceId(ctx))
             .put("payload", payload)
         Prefs.addEvent(ctx, "Incoming call · $phone", envelope.toString())
+        ListenerService.kick(ctx)
+    }
+
+    /** Marks a call this phone is about to place from a web command, so it is stored as outgoing. */
+    @Synchronized
+    fun beginOutgoing(ctx: Context, callId: String, number: String) {
+        if (Prefs.activeCallId(ctx) != null) return
+        val phone = number.trim().ifEmpty { "Unknown" }
+        val startedAt = TimeUtil.isoNow()
+        Prefs.beginActiveCall(ctx, callId, phone, startedAt, "outgoing")
+        val payload = JSONObject()
+            .put("callId", callId)
+            .put("number", phone)
+            .put("startedAt", startedAt)
+            .put("direction", "outgoing")
+        val envelope = JSONObject()
+            .put("id", "evt_${UUID.randomUUID().toString().take(8)}")
+            .put("event", "call:outgoing")
+            .put("deviceId", Prefs.deviceId(ctx))
+            .put("payload", payload)
+        Prefs.addEvent(ctx, "Outgoing call · $phone", envelope.toString())
         ListenerService.kick(ctx)
     }
 
@@ -62,6 +84,7 @@ object CallTracker {
             .put("endedAt", endedAt)
             .put("answered", answered)
             .put("durationSec", durationSec)
+            .put("direction", Prefs.activeCallDirection(ctx))
         val envelope = JSONObject()
             .put("id", "evt_${UUID.randomUUID().toString().take(8)}")
             .put("event", "call:ended")

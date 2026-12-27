@@ -48,6 +48,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (!Array.isArray(state.devices)) state.devices = [];
     if (!Array.isArray(state.sessions)) state.sessions = [];
     if (!Array.isArray(state.calls)) state.calls = [];
+    if (!Array.isArray(state.commands)) state.commands = [];
     return state;
   }
 
@@ -264,7 +265,10 @@ export function createStore({ dataDir, seed, logger = console }) {
       entry.endedAt = endedAt || new Date().toISOString();
       if (typeof answered === 'boolean') entry.answered = answered;
       if (Number.isFinite(durationSec)) entry.durationSec = Math.max(0, Math.round(durationSec));
-      if (!direction) entry.direction = entry.answered ? 'incoming' : 'missed';
+      // An outgoing call stays outgoing when it ends, whatever "answered" says.
+      if (!direction && entry.direction !== 'outgoing') {
+        entry.direction = entry.answered ? 'incoming' : 'missed';
+      }
     }
     if (s.calls.length > 500) s.calls.length = 500;
     save();
@@ -282,6 +286,67 @@ export function createStore({ dataDir, seed, logger = console }) {
     s.calls.splice(index, 1);
     save();
     return true;
+  }
+
+  // ---- outbound commands for the paired Android phone -----------------------
+
+  // The web app can ask the phone to send an SMS or place a call. A command waits
+  // in the queue until the phone polls for it, then the phone reports the result.
+  function enqueueCommand({ deviceId, kind, phone, text, threadId, messageId, callId }) {
+    const s = load();
+    if (!Array.isArray(s.commands)) s.commands = [];
+    const command = {
+      id: `cmd-${randomUUID().slice(0, 8)}`,
+      deviceId,
+      kind,
+      phone,
+      createdAt: new Date().toISOString(),
+      status: 'pending',
+    };
+    if (text !== undefined) command.text = text;
+    if (threadId) command.threadId = threadId;
+    if (messageId) command.messageId = messageId;
+    if (callId) command.callId = callId;
+    s.commands.push(command);
+    if (s.commands.length > 300) {
+      const finished = s.commands.filter((c) => c.status === 'done' || c.status === 'failed');
+      const drop = new Set(finished.slice(0, s.commands.length - 300).map((c) => c.id));
+      if (drop.size) s.commands = s.commands.filter((c) => !drop.has(c.id));
+    }
+    save();
+    return command;
+  }
+
+  // Hands the pending commands to the phone and marks them delivered so they run once.
+  function takePendingCommands(deviceId) {
+    const s = load();
+    const list = s.commands.filter((c) => c.deviceId === deviceId && c.status === 'pending');
+    if (!list.length) return [];
+    const now = new Date().toISOString();
+    for (const command of list) {
+      command.status = 'delivered';
+      command.deliveredAt = now;
+    }
+    save();
+    return list.map((command) => ({
+      id: command.id,
+      kind: command.kind,
+      phone: command.phone,
+      ...(command.text !== undefined ? { text: command.text } : {}),
+      ...(command.callId ? { callId: command.callId } : {}),
+    }));
+  }
+
+  function getCommand(id) {
+    return load().commands.find((command) => command.id === id) || null;
+  }
+
+  function finishCommand(id, patch = {}) {
+    const command = getCommand(id);
+    if (!command) return null;
+    Object.assign(command, patch, { finishedAt: new Date().toISOString() });
+    save();
+    return command;
   }
 
   function updateDevice(token, patch) {
@@ -317,5 +382,9 @@ export function createStore({ dataDir, seed, logger = console }) {
     recordCall,
     getCall,
     deleteCall,
+    enqueueCommand,
+    takePendingCommands,
+    getCommand,
+    finishCommand,
   };
 }

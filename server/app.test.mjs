@@ -472,6 +472,140 @@ test('history import fills the paired inbox with old SMS and the call log, witho
   }
 });
 
+test('outbound SMS and calls from the web app are queued for the paired Android phone', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = 'd'.repeat(32);
+  const deviceId = 'android-outbound1';
+  const signDevice = (key, body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', key).update(body).update(timestamp).digest('hex');
+    return { 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  const signedPost = (pathname, payload, key = secret) => {
+    const body = JSON.stringify(payload);
+    return fetch(`${s.base}${pathname}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signDevice(key, body) },
+      body,
+    });
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'Outbound phone' }),
+    });
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const auth = { authorization: `Bearer ${pair.token}`, 'content-type': 'application/json' };
+
+    await signedPost('/api/inbox', {
+      event: 'sms:import',
+      deviceId,
+      payload: {
+        messages: [{ id: '1', sender: '+15551230000', message: 'old message', at: 1700000000000, direction: 'in' }],
+      },
+    });
+    const initial = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    const threadId = initial.threads[0].id;
+
+    // Sending from the web app queues the SMS for the phone instead of answering from a gateway.
+    const sent = await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ threadId, text: 'from the web' }),
+    });
+    assert.equal(sent.status, 200);
+    const sentBody = await sent.json();
+    assert.equal(
+      sentBody.threads[0].messages.find((m) => m.text === 'from the web').status,
+      'Sending',
+      'the message waits until the phone sends it',
+    );
+
+    const wrongSecret = await signedPost('/api/commands/poll', { deviceId }, 'e'.repeat(32));
+    assert.equal(wrongSecret.status, 401, 'the phone signature is checked on the command channel');
+
+    const polled = await (await signedPost('/api/commands/poll', { deviceId })).json();
+    assert.equal(polled.commands.length, 1);
+    const smsCommand = polled.commands[0];
+    assert.equal(smsCommand.kind, 'sms');
+    assert.equal(smsCommand.phone, '+15551230000');
+    assert.equal(smsCommand.text, 'from the web');
+    assert.equal(
+      (await (await signedPost('/api/commands/poll', { deviceId })).json()).commands.length,
+      0,
+      'a delivered command is not handed out twice',
+    );
+
+    const ack = await signedPost('/api/commands/ack', { deviceId, id: smsCommand.id, ok: true });
+    assert.equal(ack.status, 200);
+    let state = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(
+      state.threads.find((t) => t.id === threadId).messages.find((m) => m.text === 'from the web').status,
+      'Server-Routed',
+    );
+
+    // A command the phone could not run marks the message Failed with its reason.
+    await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ threadId, text: 'will fail' }),
+    });
+    const failing = (await (await signedPost('/api/commands/poll', { deviceId })).json()).commands[0];
+    await signedPost('/api/commands/ack', {
+      deviceId,
+      id: failing.id,
+      ok: false,
+      error: 'SMS permission is not granted on the phone',
+    });
+    state = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    const failed = state.threads.find((t) => t.id === threadId).messages.find((m) => m.text === 'will fail');
+    assert.equal(failed.status, 'Failed');
+    assert.match(failed.error, /permission/);
+
+    // Starting a call from the web app queues a dial command with its call id.
+    const call = await (
+      await fetch(`${s.base}/api/call`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ phone: '+15551230000' }),
+      })
+    ).json();
+    assert.equal(call.queued, true);
+    assert.ok(call.callId);
+    const callCommand = (await (await signedPost('/api/commands/poll', { deviceId })).json()).commands[0];
+    assert.equal(callCommand.kind, 'call');
+    assert.equal(callCommand.phone, '+15551230000');
+    assert.equal(callCommand.callId, call.callId);
+    await signedPost('/api/commands/ack', { deviceId, id: callCommand.id, ok: true });
+
+    // The phone reports the call it placed; it stays an outgoing call with its duration.
+    await signedPost('/api/inbox', {
+      event: 'call:outgoing',
+      deviceId,
+      payload: { callId: call.callId, number: '+15551230000', startedAt: '2026-01-01T10:00:00Z', direction: 'outgoing' },
+    });
+    await signedPost('/api/inbox', {
+      event: 'call:ended',
+      deviceId,
+      payload: { callId: call.callId, answered: true, durationSec: 31, direction: 'outgoing' },
+    });
+    state = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    const recorded = state.calls.find((c) => c.id === call.callId);
+    assert.ok(recorded, 'the call from the web app is in Recents');
+    assert.equal(recorded.direction, 'outgoing');
+    assert.equal(recorded.durationSec, 31);
+  } finally {
+    await s.stop();
+  }
+});
+
 test('sending a message stores it and produces the demo reply', async () => {
   const s = await startServer();
   try {

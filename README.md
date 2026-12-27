@@ -84,7 +84,10 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 | GET | `/api/health` | none | service status, gateway and APNs state (no message counts) |
 | GET | `/api/state` | token | all threads + gateway mode |
 | GET | `/api/events` | token | Server-Sent Events stream (`state` events) |
-| POST | `/api/send` | token | `{threadId, text, attachment?}` → store, send via `/3rdparty/v1/messages`; failures come back as `sendError` and status `Failed` |
+| POST | `/api/send` | token | `{threadId, text, attachment?}` → store and deliver: through `/3rdparty/v1/messages` when the HTTP gateway is set, otherwise queued for the paired Android phone, which sends the SMS on its own SIM |
+| POST | `/api/call` | token | `{phone}` → queue a dial command for the paired Android phone (it places the call and reports it as an outgoing call) |
+| POST | `/api/commands/poll` | signature | the Android app collects its queued SMS/call commands |
+| POST | `/api/commands/ack` | signature | the Android app reports a command's result; an SMS message becomes `Server-Routed` or `Failed` |
 | GET | `/api/apk` | none | the latest Android APK (`petros-call.apk`, published to the server on deploy) |
 | POST | `/api/pair/register` | none | `{deviceId, secret, name?}` — the Android app registers itself for pairing |
 | POST | `/api/pair` | none | `{code}` — the 6-digit code shown on the phone → `{token, deviceId, name}` |

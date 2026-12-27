@@ -304,6 +304,23 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     );
   }
 
+  // Each phone signs its requests with its own secret; older setups fall back to
+  // the shared webhook secret (or no check at all in local development).
+  function verifyDeviceRequest(req, raw, deviceId) {
+    const device = deviceId ? store.getDevice(deviceId) : null;
+    const secret = device?.secret || config.webhookSecret;
+    if (!secret) return true;
+    const headerSecret = req.headers['x-petros-secret'];
+    const signed = verifyWebhookSignature({
+      secret,
+      rawBody: raw,
+      timestamp: req.headers['x-timestamp'],
+      signature: req.headers['x-signature'],
+      maxAgeSec: config.webhookMaxAgeSec,
+    });
+    return signed || (Boolean(headerSecret) && safeEqual(headerSecret, secret));
+  }
+
   async function handleInbound(req, res) {
     const ip = clientIp(req);
     if (isBlocked(ip)) return blockedResponse(res);
@@ -316,23 +333,9 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     }
     const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
     const device = deviceId ? store.getDevice(deviceId) : null;
-    // Each phone signs its events with its own secret; older setups fall back to
-    // the shared webhook secret (or no check at all in local development).
-    const secret = device?.secret || config.webhookSecret;
-    if (secret) {
-      const headerSecret = req.headers['x-petros-secret'];
-      const signed = verifyWebhookSignature({
-        secret,
-        rawBody: raw,
-        timestamp: req.headers['x-timestamp'],
-        signature: req.headers['x-signature'],
-        maxAgeSec: config.webhookMaxAgeSec,
-      });
-      const ok = signed || (Boolean(headerSecret) && safeEqual(headerSecret, secret));
-      if (!ok) {
-        recordFailure(ip);
-        return sendJson(res, 401, { ok: false, error: 'invalid webhook signature' });
-      }
+    if (!verifyDeviceRequest(req, raw, deviceId)) {
+      recordFailure(ip);
+      return sendJson(res, 401, { ok: false, error: 'invalid webhook signature' });
     }
     clearFailures(ip);
     const scopeDevice = device ? device.token : deviceId || undefined;
@@ -447,6 +450,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         endedAt: call.endedAt,
         answered: call.answered,
         durationSec: call.durationSec,
+        direction: call.direction,
       });
       logger.log(`call: ${call.event} ${call.phone} (${entry.id}) -> ${entry.direction}`);
       broadcastState({ inboundCall: { callId: entry.id, phone: entry.phone, direction: entry.direction } });
@@ -476,6 +480,89 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     broadcastState({ inbound: { threadId: thread.id, name: thread.name, text: inbound.text, messageId: appended.message.id } });
     pushInbound(thread, appended.message).catch((err) => logger.warn('apns push error', err));
     return sendJson(res, 200, { ok: true, threadId: thread.id, messageId: appended.message.id });
+  }
+
+  // The Android phone that should run an outbound action: the paired session's own
+  // phone when there is one, otherwise the most recently seen Android phone.
+  function androidDeviceFor(deviceIdHint) {
+    if (deviceIdHint) {
+      const device = store.getDevice(deviceIdHint);
+      if (device?.secret) return device;
+    }
+    const candidates = store
+      .listDevices()
+      .filter((device) => device.platform === 'android' && device.secret)
+      .sort((a, b) => Date.parse(b.seenAt || 0) - Date.parse(a.seenAt || 0));
+    return candidates[0] || null;
+  }
+
+  async function handleCommandsPoll(req, res) {
+    const ip = clientIp(req);
+    if (isBlocked(ip)) return blockedResponse(res);
+    const raw = await readBody(req);
+    let body = {};
+    try {
+      body = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'invalid JSON' });
+    }
+    const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+    const device = deviceId ? store.getDevice(deviceId) : null;
+    if (!device) return sendJson(res, 400, { ok: false, error: 'unknown device' });
+    if (!verifyDeviceRequest(req, raw, deviceId)) {
+      recordFailure(ip);
+      return sendJson(res, 401, { ok: false, error: 'invalid webhook signature' });
+    }
+    clearFailures(ip);
+    const commands = store.takePendingCommands(deviceId);
+    if (commands.length) logger.log(`commands: delivered ${commands.length} to ${deviceId}`);
+    return sendJson(res, 200, { ok: true, commands });
+  }
+
+  async function handleCommandsAck(req, res) {
+    const ip = clientIp(req);
+    if (isBlocked(ip)) return blockedResponse(res);
+    const raw = await readBody(req);
+    let body = {};
+    try {
+      body = raw.trim() ? JSON.parse(raw) : {};
+    } catch {
+      return sendJson(res, 400, { ok: false, error: 'invalid JSON' });
+    }
+    const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : '';
+    const device = deviceId ? store.getDevice(deviceId) : null;
+    if (!device) return sendJson(res, 400, { ok: false, error: 'unknown device' });
+    if (!verifyDeviceRequest(req, raw, deviceId)) {
+      recordFailure(ip);
+      return sendJson(res, 401, { ok: false, error: 'invalid webhook signature' });
+    }
+    clearFailures(ip);
+    const id = String(body.id ?? '').trim();
+    const command = id ? store.getCommand(id) : null;
+    if (!command || command.deviceId !== deviceId) {
+      return sendJson(res, 404, { ok: false, error: 'unknown command' });
+    }
+    const ok = body.ok !== false;
+    const error = typeof body.error === 'string' && body.error.trim() ? body.error.trim().slice(0, 200) : undefined;
+    store.finishCommand(command.id, { status: ok ? 'done' : 'failed', ...(error ? { error } : {}) });
+    let sendError = null;
+    if (command.kind === 'sms' && command.threadId && command.messageId) {
+      const thread = store.getThread(command.threadId);
+      if (thread) {
+        if (ok) {
+          const routeStatus = thread.routeMode === 'server-routed' ? 'Server-Routed' : 'Delivered';
+          store.updateMessage(thread.id, command.messageId, { status: routeStatus, error: undefined });
+        } else {
+          sendError = error || 'The phone could not send the SMS';
+          store.updateMessage(thread.id, command.messageId, { status: 'Failed', error: sendError });
+        }
+      }
+    } else if (!ok && command.kind === 'call') {
+      logger.warn(`commands: call to ${command.phone} failed on ${deviceId}: ${error || 'unknown'}`);
+    }
+    broadcastState(sendError ? { sendError } : {});
+    logger.log(`commands: ${command.kind} ${command.id} ${ok ? 'done' : 'failed'} on ${deviceId}`);
+    return sendJson(res, 200, { ok: true });
   }
 
   async function handlePairRegister(req, res) {
@@ -538,6 +625,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     });
     const messageId = appended.message.id;
     let sendError = null;
+    let routedToPhone = false;
 
     if (config.gateway.configured && text) {
       try {
@@ -549,13 +637,30 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         store.updateMessage(thread.id, messageId, { status: 'Failed', error: sendError });
         logger.error(`send: gateway failed: ${sendError}`);
       }
+    } else if (text) {
+      // No HTTP gateway: the paired Android phone with the SIM sends the SMS itself.
+      const device = androidDeviceFor(thread.deviceId || scope);
+      if (device) {
+        store.enqueueCommand({
+          deviceId: device.token,
+          kind: 'sms',
+          phone: thread.phone,
+          text,
+          threadId: thread.id,
+          messageId,
+        });
+        routedToPhone = true;
+        logger.log(`send: queued SMS to ${thread.phone} on ${device.token}`);
+      } else {
+        store.updateMessage(thread.id, messageId, { status: routeStatus });
+      }
     } else {
       store.updateMessage(thread.id, messageId, { status: routeStatus });
     }
 
     broadcastState(sendError ? { sendError } : {});
 
-    if (demo) {
+    if (demo && !routedToPhone) {
       setTimeout(() => {
         const reply = store.appendMessage(thread.id, {
           sender: 'them',
@@ -651,6 +756,8 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           return fs.createReadStream(apkFile).pipe(res);
         }
         if (req.method === 'POST' && pathname === '/api/inbox') return await handleInbound(req, res);
+        if (req.method === 'POST' && pathname === '/api/commands/poll') return await handleCommandsPoll(req, res);
+        if (req.method === 'POST' && pathname === '/api/commands/ack') return await handleCommandsAck(req, res);
         if (req.method === 'POST' && pathname === '/api/pair/register') return await handlePairRegister(req, res);
         if (req.method === 'POST' && pathname === '/api/pair') return await handlePair(req, res);
 
@@ -694,6 +801,17 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           return undefined;
         }
         if (req.method === 'POST' && pathname === '/api/send') return await handleSend(req, res, auth);
+        if (req.method === 'POST' && pathname === '/api/call') {
+          const body = await readJson(req);
+          const phone = String(body?.phone ?? '').trim();
+          if (!phone) return sendJson(res, 400, { ok: false, error: 'phone is required' });
+          const device = androidDeviceFor(scope);
+          if (!device) return sendJson(res, 200, { ok: true, queued: false });
+          const callId = `call-web-${crypto.randomUUID().slice(0, 8)}`;
+          const command = store.enqueueCommand({ deviceId: device.token, kind: 'call', phone, callId });
+          logger.log(`call: queued ${phone} on ${device.token} (${command.id})`);
+          return sendJson(res, 200, { ok: true, queued: true, commandId: command.id, callId });
+        }
         if (req.method === 'POST' && pathname === '/api/threads') {
           const body = await readJson(req);
           if (!body || typeof body !== 'object') return sendJson(res, 400, { ok: false, error: 'invalid JSON' });

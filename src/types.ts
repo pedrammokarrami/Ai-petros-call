@@ -32,14 +32,14 @@ export interface CallLogItem {
   phoneLabel: string;
 }
 
-// Incoming call reported by the Petros Call Android app.
+// Call reported by the Petros Call Android app (incoming, missed or placed from the web app).
 export interface ServerCallRecord {
   id: string;
   phone: string;
   name: string;
   startedAt: string;
   endedAt?: string;
-  direction: 'incoming' | 'missed';
+  direction: 'incoming' | 'outgoing' | 'missed';
   answered: boolean;
   durationSec: number;
 }

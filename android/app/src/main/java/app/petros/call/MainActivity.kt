@@ -130,7 +130,9 @@ private fun PetrosCallScreen() {
     }
 
     val smsGranted = remember(revision) { granted(ctx, Manifest.permission.RECEIVE_SMS) }
+    val sendSmsGranted = remember(revision) { granted(ctx, Manifest.permission.SEND_SMS) }
     val phoneGranted = remember(revision) { granted(ctx, Manifest.permission.READ_PHONE_STATE) }
+    val callPhoneGranted = remember(revision) { granted(ctx, Manifest.permission.CALL_PHONE) }
     val callLogGranted = remember(revision) { granted(ctx, Manifest.permission.READ_CALL_LOG) }
     val notificationsGranted = remember(revision) {
         Build.VERSION.SDK_INT < 33 || granted(ctx, Manifest.permission.POST_NOTIFICATIONS)
@@ -233,7 +235,9 @@ private fun PetrosCallScreen() {
 
         Section(title = "Permissions") {
             PermissionRow("Receive SMS", smsGranted)
+            PermissionRow("Send SMS (from web)", sendSmsGranted)
             PermissionRow("Phone state (calls)", phoneGranted)
+            PermissionRow("Make calls (from web)", callPhoneGranted)
             PermissionRow("Call log (caller number)", callLogGranted)
             PermissionRow("Notifications", notificationsGranted)
             Spacer(Modifier.height(10.dp))
@@ -242,8 +246,10 @@ private fun PetrosCallScreen() {
                     permissionLauncher.launch(
                         arrayOf(
                             Manifest.permission.RECEIVE_SMS,
+                            Manifest.permission.SEND_SMS,
                             Manifest.permission.READ_SMS,
                             Manifest.permission.READ_PHONE_STATE,
+                            Manifest.permission.CALL_PHONE,
                             Manifest.permission.READ_CALL_LOG,
                             Manifest.permission.POST_NOTIFICATIONS,
                         )

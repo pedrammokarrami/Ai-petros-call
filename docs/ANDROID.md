@@ -22,7 +22,14 @@
   **Sync history**) اپ کل پیامک‌های موجود گوشی (ورودی و ارسالی) و کل Call log را به‌صورت
   `sms:import` و `call:import` به سرور می‌فرستد؛ بنابراین به‌محض وارد کردن کد در وب، همهٔ
   گفتگوها و تماس‌های قبلی هم در وب دیده می‌شوند. ارسال دوباره چیزی را تکراری نمی‌کند.
-- **مجوزها:** دکمهٔ **Grant permissions** را بزن (SMS، Phone state، Call log، اعلان‌ها).
+- **مجوزها:** دکمهٔ **Grant permissions** را بزن (SMS، Send SMS، Phone state، Make calls،
+  Call log، اعلان‌ها).
+- **ارسال از وب با سیم‌کارت گوشی:** وقتی از اپ وب پیامک می‌فرستی، سرور آن را در صف گوشی
+  pair‌شده می‌گذارد؛ اپ هر ۲ ثانیه با `/api/commands/poll` صف را می‌خواند و پیامک را با
+  `SmsManager` و سیم‌کارت همین گوشی می‌فرستد و نتیجه را با `/api/commands/ack` برمی‌گرداند
+  (پیام در وب از `Sending` به `Server-Routed` یا `Failed` تغییر می‌کند). زنگ‌زدن از اپ وب هم
+  به‌صورت دستور `call` می‌آید و گوشی با `CALL_PHONE` تماس را واقعاً برقرار می‌کند و آن را
+  به‌عنوان تماس خروجی (`call:outgoing` / `call:ended`) به سرور گزارش می‌دهد.
 - **روشن‌کردن ارسال:** سوییچ **Send SMS and calls to the server** را روشن کن؛ سرویس
   Foreground با نوتیفیکیشن «Listening for incoming SMS and calls» اجرا می‌شود و هر رخداد
   را بلافاصله (و در صورت قطعی اینترنت، با صف و تلاش مجدد) به سرور می‌فرستد.
@@ -44,7 +51,8 @@ code    = str(HMAC-SHA256(deviceSecret, "petros-pair:" + counter)[0..4] as uint3
 ```json
 {"event":"sms:received","deviceId":"android-…","payload":{"messageId":"…","sender":"+98…","message":"…","receivedAt":"…"}}
 {"event":"call:incoming","deviceId":"android-…","payload":{"callId":"call-…","number":"+98…","startedAt":"…"}}
-{"event":"call:ended","deviceId":"android-…","payload":{"callId":"call-…","number":"+98…","endedAt":"…","answered":true,"durationSec":42}}
+{"event":"call:outgoing","deviceId":"android-…","payload":{"callId":"call-…","number":"+98…","startedAt":"…","direction":"outgoing"}}
+{"event":"call:ended","deviceId":"android-…","payload":{"callId":"call-…","number":"+98…","endedAt":"…","answered":true,"durationSec":42,"direction":"outgoing"}}
 ```
 
 تماس بی‌پاسخ با `answered=false` فرستاده می‌شود و روی سرور به‌عنوان «Missed» ثبت می‌شود.

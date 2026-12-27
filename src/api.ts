@@ -100,6 +100,11 @@ export const api = {
   pair: (code: string) =>
     call<PairResult>('pair', { method: 'POST', body: JSON.stringify({ code }) }),
   logout: () => call<{ ok: boolean }>('pair/logout', { method: 'POST', body: '{}' }),
+  dial: (phone: string, name?: string) =>
+    call<{ ok: boolean; queued?: boolean; commandId?: string }>('call', {
+      method: 'POST',
+      body: JSON.stringify({ phone, name }),
+    }),
   send: (threadId: string, text: string, attachment?: MessageAttachment) =>
     call<ServerSnapshot>('send', {
       method: 'POST',

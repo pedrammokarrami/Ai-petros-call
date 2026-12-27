@@ -42,6 +42,7 @@ class ListenerService : Service() {
                     runCatching { HistorySync.sync(applicationContext) }
                 }
                 runCatching { Uploader.flush(applicationContext) }
+                runCatching { Commander.pollAndRun(applicationContext) }
                 delay(2000)
             }
         }
