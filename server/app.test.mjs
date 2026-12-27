@@ -524,6 +524,80 @@ test('base path mounting serves the app and the API under /petros-call', async (
   }
 });
 
+test('call events from the Android app are stored as answered or missed calls', async () => {
+  const s = await startServer();
+  try {
+    const post = (body) =>
+      fetch(`${s.base}/api/inbox`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+
+    const ringing = await post({
+      event: 'call:incoming',
+      payload: { callId: 'call-a', number: '+1 (415) 555-0142', startedAt: '2026-12-27T10:00:00Z' },
+    });
+    assert.equal(ringing.status, 200);
+    let state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.equal(state.calls.length, 1);
+    assert.equal(state.calls[0].name, 'Elena Rostova', 'contact name is resolved from the number');
+    assert.equal(state.calls[0].direction, 'incoming');
+
+    const answered = await post({
+      event: 'call:ended',
+      payload: { callId: 'call-a', endedAt: '2026-12-27T10:00:42Z', answered: true, durationSec: 42 },
+    });
+    assert.equal(answered.status, 200);
+    state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.equal(state.calls.length, 1);
+    assert.equal(state.calls[0].direction, 'incoming');
+    assert.equal(state.calls[0].durationSec, 42);
+
+    await post({ event: 'call:incoming', payload: { callId: 'call-b', number: '+15550009999', startedAt: '2026-12-27T11:00:00Z' } });
+    const missed = await post({ event: 'call:ended', payload: { callId: 'call-b', answered: false, durationSec: 0 } });
+    const missedBody = await missed.json();
+    assert.equal(missedBody.direction, 'missed');
+    state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.equal(state.calls.length, 2);
+    assert.equal(state.calls.find((c) => c.id === 'call-b').direction, 'missed');
+
+    const bad = await post({ event: 'call:incoming', payload: {} });
+    assert.equal(bad.status, 400);
+
+    const removed = await fetch(`${s.base}/api/calls/call-b`, { method: 'DELETE' });
+    assert.equal(removed.status, 200);
+    state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.equal(state.calls.length, 1);
+  } finally {
+    await s.stop();
+  }
+});
+
+test('a retried inbound SMS with the same messageId is stored once', async () => {
+  const s = await startServer();
+  try {
+    const body = JSON.stringify({
+      event: 'sms:received',
+      payload: { messageId: 'same-1', sender: '+15550111', message: 'retry me' },
+    });
+    const post = () =>
+      fetch(`${s.base}/api/inbox`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body,
+      });
+    assert.equal((await post()).status, 200);
+    const second = await (await post()).json();
+    assert.equal(second.duplicate, true);
+    const state = await (await fetch(`${s.base}/api/state`)).json();
+    assert.equal(state.threads[0].messages.length, 1);
+    assert.equal(state.threads[0].unreadCount, 1);
+  } finally {
+    await s.stop();
+  }
+});
+
 test('SSE stream pushes state events after an inbound SMS', async () => {
   const s = await startServer();
   try {

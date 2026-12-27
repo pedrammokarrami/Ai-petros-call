@@ -9,6 +9,7 @@ import type {
   MessageAttachment,
   MessageThread,
   RouteMode,
+  ServerCallRecord,
 } from './types';
 import { INITIAL_CALL_LOGS, INITIAL_CONTACTS } from './data/mockData';
 import { api, ApiError, type ServerSnapshot } from './api';
@@ -28,6 +29,7 @@ export default function App() {
 
   const [contacts, setContacts] = useState<Contact[]>(INITIAL_CONTACTS);
   const [callLogs, setCallLogs] = useState<CallLogItem[]>(INITIAL_CALL_LOGS);
+  const [serverCalls, setServerCalls] = useState<ServerCallRecord[]>([]);
   const [threads, setThreads] = useState<MessageThread[]>([]);
   const [demoMode, setDemoMode] = useState(true);
   const [locked, setLocked] = useState<boolean | null>(null);
@@ -66,9 +68,14 @@ export default function App() {
       setLocked(false);
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
+      setServerCalls(Array.isArray(snapshot.calls) ? snapshot.calls : []);
       setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
       if (snapshot.sendError) {
         showToast(`SMS not sent: ${snapshot.sendError}`);
+      }
+      if (snapshot.inboundCall) {
+        const missed = snapshot.inboundCall.direction === 'missed';
+        showToast(`${missed ? 'Missed call' : 'Call'} · ${snapshot.inboundCall.phone}`);
       }
       if (snapshot.inbound) {
         const { threadId, name, text } = snapshot.inbound;
@@ -152,7 +159,37 @@ export default function App() {
     timeoutsRef.current.push(id);
   };
 
-  const missedCount = callLogs.filter((l) => l.direction === 'missed').length;
+  const callTimestampLabel = (iso?: string) => {
+    const date = iso ? new Date(iso) : new Date();
+    if (Number.isNaN(date.getTime())) return 'Just now';
+    const now = new Date();
+    if (date.toDateString() === now.toDateString()) {
+      return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+    }
+    const yesterday = new Date(now);
+    yesterday.setDate(now.getDate() - 1);
+    if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+    return date.toLocaleDateString([], { month: 'short', day: 'numeric' });
+  };
+
+  // Calls reported by the Android app appear in Recents ahead of the local log.
+  const serverCallLogs: CallLogItem[] = serverCalls.map((call) => {
+    const contact = findContactByPhone(contacts, call.phone);
+    return {
+      id: `srv-${call.id}`,
+      contactId: contact?.id,
+      name: contact?.name ?? call.name,
+      phone: call.phone,
+      direction: call.direction,
+      routeMode: 'server-routed',
+      timestamp: callTimestampLabel(call.endedAt || call.startedAt),
+      durationSec: call.durationSec,
+      phoneLabel: 'mobile',
+    };
+  });
+  const displayCallLogs = [...serverCallLogs, ...callLogs];
+
+  const missedCount = displayCallLogs.filter((l) => l.direction === 'missed').length;
   const unreadMessagesCount = threads.reduce((acc, t) => acc + t.unreadCount, 0);
 
   const startCall = ({
@@ -498,14 +535,21 @@ export default function App() {
         <main className="flex-1 min-h-0 overflow-hidden">
           {activeTab === 'recents' && (
             <RecentsView
-              logs={callLogs}
+              logs={displayCallLogs}
               contacts={contacts}
               onCall={startCall}
               onMessage={handleNavigateToMessage}
-              onDeleteLog={(id) =>
-                setCallLogs((prev) => prev.filter((item) => item.id !== id))
-              }
-              onClearAllLogs={() => setCallLogs([])}
+              onDeleteLog={(id) => {
+                if (id.startsWith('srv-')) {
+                  setServerCalls((prev) => prev.filter((c) => `srv-${c.id}` !== id));
+                  return;
+                }
+                setCallLogs((prev) => prev.filter((item) => item.id !== id));
+              }}
+              onClearAllLogs={() => {
+                setCallLogs([]);
+                setServerCalls([]);
+              }}
               onAddContactFromNumber={(phone) => {
                 setPrefillContactNumber(phone);
                 setActiveTab('contacts');

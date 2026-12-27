@@ -90,6 +90,29 @@ export function verifyWebhookSignature({
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
+// Accepts the call events posted by the Petros Call Android app:
+// {event:"call:incoming"|"call:ended", payload:{callId, number, startedAt, endedAt, answered, durationSec}}
+export function normalizeCallEvent(body) {
+  if (!body || typeof body !== 'object') return null;
+  const event = String(body.event || '');
+  if (!event.startsWith('call:')) return null;
+  const p = body.payload && typeof body.payload === 'object' ? body.payload : body;
+  const phone = String(p.number ?? p.phone ?? p.sender ?? p.from ?? '').trim();
+  if (!phone) return null;
+  const duration = p.durationSec ?? p.duration;
+  return {
+    event,
+    callId: String(p.callId ?? p.id ?? '').trim() || undefined,
+    phone,
+    startedAt: p.startedAt ?? p.started_at ?? p.timestamp ?? new Date().toISOString(),
+    endedAt: p.endedAt ?? p.ended_at ?? undefined,
+    answered: typeof p.answered === 'boolean' ? p.answered : undefined,
+    durationSec: Number.isFinite(Number(duration)) ? Number(duration) : undefined,
+    contactName:
+      typeof p.contactName === 'string' && p.contactName.trim() ? p.contactName.trim() : undefined,
+  };
+}
+
 // Accepts the official webhook envelope
 // {event:"sms:received", payload:{messageId,sender,message,receivedAt,...}}
 // and the flat shape used by SmsForwarder-style forwarders.

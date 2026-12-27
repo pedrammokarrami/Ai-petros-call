@@ -1,6 +1,37 @@
 # راهنمای گوشی اندروید
 
-## ۱) نصب اپ SMS Gateway
+## ۰) اپ اختصاصی Petros Call (سورس در `android/`)
+
+اپ اندروید این پروژه با Kotlin + Jetpack Compose ساخته شده و کارش این است که پیامک‌های
+ورودی و تماس‌های ورودی را بگیرد و با امضای وب‌هوک به سرور بفرستد.
+
+- **گرفتن APK:** در GitHub → Actions → workflow **Android APK** → آخرین ران موفق →
+  Artifact به نام `petros-call-android-apk` (فایل `app-debug.apk`) را دانلود و روی گوشی
+  نصب کن (نصب از منابع ناشناس را برای فایل‌منیجر اجازه بده).
+- **تنظیمات اپ:**
+  1. در بخش Server آدرس سرور را بگذار: `https://aipetros.xyz/petros-call/`
+  2. در فیلد **Webhook signing key** همان مقدار `WEBHOOK_SECRET` سرور را وارد کن
+     (از `/opt/petros-call/credentials.txt` یا Artifact `petros-call-credentials`).
+  3. دکمهٔ **Save** و بعد **Test connection**؛ باید «Server reachable» را ببینی.
+- **مجوزها:** دکمهٔ **Grant permissions** را بزن (SMS، Phone state، Call log، اعلان‌ها).
+- **روشن‌کردن ارسال:** سوییچ **Send SMS and calls to the server** را روشن کن؛ سرویس
+  Foreground با نوتیفیکیشن «Listening for incoming SMS and calls» اجرا می‌شود و هر رخداد
+  را بلافاصله (و در صورت قطعی اینترنت، با صف و تلاش مجدد) به سرور می‌فرستد.
+- **مشاهدهٔ رخدادها:** در بخش Recent events وضعیت هر رخداد (`queued` / `sent` / `failed`)
+  دیده می‌شود.
+- در سرور، پیامک‌ها در تب Messages و تماس‌ها در تب Recents اپ وب ظاهر می‌شوند.
+
+قالب رخدادهای ارسالی (همه با `X-Signature = hex(HMAC-SHA256(secret, rawBody + X-Timestamp))`):
+
+```json
+{"event":"sms:received","deviceId":"android-…","payload":{"messageId":"…","sender":"+98…","message":"…","receivedAt":"…"}}
+{"event":"call:incoming","deviceId":"android-…","payload":{"callId":"call-…","number":"+98…","startedAt":"…"}}
+{"event":"call:ended","deviceId":"android-…","payload":{"callId":"call-…","number":"+98…","endedAt":"…","answered":true,"durationSec":42}}
+```
+
+تماس بی‌پاسخ با `answered=false` فرستاده می‌شود و روی سرور به‌عنوان «Missed» ثبت می‌شود.
+
+## ۱) نصب اپ SMS Gateway (جایگزین)
 
 - آخرین نسخهٔ APK را از <https://github.com/capcom6/android-sms-gateway/releases> بگیر و نصب کن.
 - مجوزهای `SEND_SMS`، `RECEIVE_SMS`، `READ_PHONE_STATE` و اعلان‌ها را بده.

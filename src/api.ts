@@ -1,4 +1,4 @@
-import type { MessageAttachment, MessageThread } from './types';
+import type { MessageAttachment, MessageThread, ServerCallRecord } from './types';
 
 export interface ServerSnapshot {
   ok: boolean;
@@ -6,7 +6,9 @@ export interface ServerSnapshot {
   auth?: { required: boolean };
   gateway: { configured: boolean; mode: string };
   threads: MessageThread[];
+  calls?: ServerCallRecord[];
   inbound?: { threadId: string; name: string; text: string; messageId: string };
+  inboundCall?: { callId: string; phone: string; direction: string };
   sendError?: string | null;
   error?: string;
 }

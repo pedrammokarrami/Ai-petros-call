@@ -45,6 +45,7 @@ export function createStore({ dataDir, seed, logger = console }) {
       save();
     }
     if (!Array.isArray(state.devices)) state.devices = [];
+    if (!Array.isArray(state.calls)) state.calls = [];
     return state;
   }
 
@@ -185,6 +186,49 @@ export function createStore({ dataDir, seed, logger = console }) {
     return load().devices;
   }
 
+  function listCalls() {
+    return load().calls;
+  }
+
+  // Incoming calls reported by the Android app: a "call:incoming" event opens the
+  // record and a "call:ended" event closes it as answered or missed.
+  function recordCall({ callId, phone, name, startedAt, endedAt, answered, durationSec }) {
+    const s = load();
+    let entry = callId ? s.calls.find((c) => c.id === callId) : null;
+    if (!entry) {
+      entry = {
+        id: callId || `call-${randomUUID().slice(0, 8)}`,
+        phone,
+        name: name || phone,
+        startedAt: startedAt || new Date().toISOString(),
+        direction: 'incoming',
+        answered: false,
+        durationSec: 0,
+      };
+      s.calls.unshift(entry);
+    } else if (name) {
+      entry.name = name;
+    }
+    if (endedAt !== undefined || answered !== undefined || durationSec !== undefined) {
+      entry.endedAt = endedAt || new Date().toISOString();
+      if (typeof answered === 'boolean') entry.answered = answered;
+      if (Number.isFinite(durationSec)) entry.durationSec = Math.max(0, Math.round(durationSec));
+      entry.direction = entry.answered ? 'incoming' : 'missed';
+    }
+    if (s.calls.length > 100) s.calls.length = 100;
+    save();
+    return entry;
+  }
+
+  function deleteCall(callId) {
+    const s = load();
+    const index = s.calls.findIndex((c) => c.id === callId);
+    if (index === -1) return false;
+    s.calls.splice(index, 1);
+    save();
+    return true;
+  }
+
   function updateDevice(token, patch) {
     const device = load().devices.find((d) => d.token === token);
     if (!device) return null;
@@ -210,5 +254,8 @@ export function createStore({ dataDir, seed, logger = console }) {
     registerDevice,
     updateDevice,
     listDevices,
+    listCalls,
+    recordCall,
+    deleteCall,
   };
 }

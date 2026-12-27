@@ -34,6 +34,8 @@ server/
   apns.test.mjs APNs unit tests
 tests/
   ui-smoke.mjs  Playwright smoke test of the built UI
+android/        Petros Call Android app (Kotlin + Jetpack Compose): receives SMS and
+                incoming calls and posts them to the server; APK built by GitHub Actions
 Dockerfile      single container: build the UI, run the server
 docs/SETUP.md   Persian setup guide
 docs/ANDROID.md Persian Android phone guide
@@ -77,10 +79,11 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 | GET | `/api/state` | token | all threads + gateway mode |
 | GET | `/api/events` | token | Server-Sent Events stream (`state` events) |
 | POST | `/api/send` | token | `{threadId, text, attachment?}` → store, send via `/3rdparty/v1/messages`; failures come back as `sendError` and status `Failed` |
-| POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`) or flat `{from, text}` |
+| POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`), the Petros Call Android app's `call:incoming` / `call:ended` events, or a flat `{from, text}` |
 | POST | `/api/threads` | token | `{id?, name, phone, contactId?}` open or create a thread |
 | POST | `/api/threads/:id/read` · `/pin` | token | clear unread · toggle pin |
 | DELETE | `/api/threads/:id` | token | delete a thread |
+| DELETE | `/api/calls/:id` | token | delete a reported call |
 | POST | `/api/devices` | token | `{token, platform, sandbox?}` register an APNs device token |
 
 ## Tests

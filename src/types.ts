@@ -32,6 +32,18 @@ export interface CallLogItem {
   phoneLabel: string;
 }
 
+// Incoming call reported by the Petros Call Android app.
+export interface ServerCallRecord {
+  id: string;
+  phone: string;
+  name: string;
+  startedAt: string;
+  endedAt?: string;
+  direction: 'incoming' | 'missed';
+  answered: boolean;
+  durationSec: number;
+}
+
 export type MessageAttachment =
   | { type: 'photo'; title: string; subtitle: string }
   | { type: 'location'; title: string; subtitle: string }

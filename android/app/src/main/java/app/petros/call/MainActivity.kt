@@ -1,0 +1,338 @@
+package app.petros.call
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val Bg = Color(0xFF06070A)
+private val Card = Color(0xFF14161D)
+private val Accent = Color(0xFF0A84FF)
+private val Good = Color(0xFF34C759)
+private val Bad = Color(0xFFFF3B30)
+private val Muted = Color(0xFFAEAEB2)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent {
+            MaterialTheme(colorScheme = darkColorScheme(primary = Accent, background = Bg, surface = Card)) {
+                Surface(modifier = Modifier.fillMaxSize(), color = Bg) {
+                    PetrosCallScreen()
+                }
+            }
+        }
+    }
+}
+
+private fun granted(ctx: Context, permission: String): Boolean =
+    ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED
+
+@Composable
+private fun PetrosCallScreen() {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    var revision by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(1000)
+            revision++
+        }
+    }
+
+    var serverUrl by remember { mutableStateOf(Prefs.serverUrl(ctx)) }
+    var signingKey by remember { mutableStateOf(Prefs.signingKey(ctx)) }
+    var message by remember { mutableStateOf("") }
+    var testing by remember { mutableStateOf(false) }
+
+    val listening = remember(revision) { Prefs.isListening(ctx) }
+    val events = remember(revision) { Prefs.events(ctx) }
+    val pendingCount = events.count { it.status == "pending" }
+    val lastResult = remember(revision) { Prefs.lastResult(ctx) }
+
+    val smsGranted = remember(revision) { granted(ctx, Manifest.permission.RECEIVE_SMS) }
+    val phoneGranted = remember(revision) { granted(ctx, Manifest.permission.READ_PHONE_STATE) }
+    val callLogGranted = remember(revision) { granted(ctx, Manifest.permission.READ_CALL_LOG) }
+    val notificationsGranted = remember(revision) {
+        Build.VERSION.SDK_INT < 33 || granted(ctx, Manifest.permission.POST_NOTIFICATIONS)
+    }
+    val permissionsOk = smsGranted && phoneGranted
+
+    val permissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { revision++ }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        Header(listening)
+
+        Section(title = "Server") {
+            OutlinedTextField(
+                value = serverUrl,
+                onValueChange = { serverUrl = it },
+                label = { Text("Server address") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedTextField(
+                value = signingKey,
+                onValueChange = { signingKey = it },
+                label = { Text("Webhook signing key") },
+                singleLine = true,
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Button(
+                    onClick = {
+                        Prefs.setServerUrl(ctx, serverUrl)
+                        Prefs.setSigningKey(ctx, signingKey)
+                        message = "Settings saved"
+                        revision++
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                ) { Text("Save") }
+                OutlinedButton(
+                    onClick = {
+                        Prefs.setServerUrl(ctx, serverUrl)
+                        Prefs.setSigningKey(ctx, signingKey)
+                        testing = true
+                        message = "Testing…"
+                        scope.launch {
+                            val result = withContext(Dispatchers.IO) { Uploader.checkHealth(serverUrl) }
+                            testing = false
+                            message = if (result.startsWith("OK")) "Server reachable · $result" else result
+                        }
+                    },
+                    enabled = !testing,
+                ) { Text(if (testing) "Testing…" else "Test connection") }
+            }
+            if (message.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(message, color = Muted, fontSize = 12.5.sp)
+            }
+        }
+
+        Section(title = "Permissions") {
+            PermissionRow("Receive SMS", smsGranted)
+            PermissionRow("Phone state (calls)", phoneGranted)
+            PermissionRow("Call log (caller number)", callLogGranted)
+            PermissionRow("Notifications", notificationsGranted)
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = {
+                    permissionLauncher.launch(
+                        arrayOf(
+                            Manifest.permission.RECEIVE_SMS,
+                            Manifest.permission.READ_SMS,
+                            Manifest.permission.READ_PHONE_STATE,
+                            Manifest.permission.READ_CALL_LOG,
+                            Manifest.permission.POST_NOTIFICATIONS,
+                        )
+                    )
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+            ) { Text("Grant permissions") }
+        }
+
+        Section(title = "Listener") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Send SMS and calls to the server", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (listening) "Running in the background" else "Stopped",
+                        color = Muted,
+                        fontSize = 12.5.sp,
+                    )
+                }
+                Switch(
+                    checked = listening,
+                    onCheckedChange = { checked ->
+                        Prefs.setEnabled(ctx, checked)
+                        if (checked) ListenerService.start(ctx) else ListenerService.stop(ctx)
+                        revision++
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "Queued: $pendingCount" + if (lastResult.isNotEmpty()) " · $lastResult" else "",
+                color = Muted,
+                fontSize = 12.5.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            OutlinedButton(onClick = {
+                Thread { runCatching { Uploader.flush(ctx.applicationContext) } }.start()
+                message = "Sending queued events…"
+            }) { Text("Send queued events now") }
+        }
+
+        Section(title = "Recent events") {
+            if (events.isEmpty()) {
+                Text("Nothing received yet. Incoming SMS and calls will appear here.", color = Muted, fontSize = 13.sp)
+            } else {
+                events.take(20).forEach { event ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(event.label, fontSize = 13.5.sp, fontWeight = FontWeight.Medium)
+                            Text(TimeUtil.clock(event.at), color = Muted, fontSize = 11.sp)
+                        }
+                        Text(
+                            when (event.status) {
+                                "sent" -> "sent"
+                                "failed" -> "failed"
+                                else -> "queued"
+                            },
+                            color = when (event.status) {
+                                "sent" -> Good
+                                "failed" -> Bad
+                                else -> Accent
+                            },
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                }
+            }
+        }
+
+        Text(
+            if (permissionsOk) "Ready. Keep the phone online and disable battery optimisation for Petros Call."
+            else "Grant SMS and Phone permissions so incoming messages and calls can be forwarded.",
+            color = Muted,
+            fontSize = 12.sp,
+            modifier = Modifier.padding(bottom = 20.dp),
+        )
+    }
+}
+
+@Composable
+private fun Header(listening: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column {
+            Text("Petros Call", fontSize = 26.sp, fontWeight = FontWeight.Bold, color = Color.White)
+            Text("SMS & call bridge for your server", color = Muted, fontSize = 13.sp)
+        }
+        Text(
+            if (listening) "LISTENING" else "STOPPED",
+            color = if (listening) Good else Muted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .background(
+                    color = (if (listening) Good else Muted).copy(alpha = 0.15f),
+                    shape = RoundedCornerShape(50),
+                )
+                .padding(horizontal = 12.dp, vertical = 6.dp),
+        )
+    }
+}
+
+@Composable
+private fun Section(title: String, content: @Composable () -> Unit) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(Card, RoundedCornerShape(24.dp))
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            title.uppercase(),
+            color = Muted,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(bottom = 6.dp),
+        )
+        content()
+    }
+}
+
+@Composable
+private fun PermissionRow(label: String, ok: Boolean) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Text(label, fontSize = 13.5.sp)
+        Text(
+            if (ok) "granted" else "needed",
+            color = if (ok) Good else Bad,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+        )
+    }
+}

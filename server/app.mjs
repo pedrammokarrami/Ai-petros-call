@@ -6,7 +6,7 @@ import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { apnsFromEnv, createApns } from './apns.mjs';
-import { gatewayFromEnv, normalizeInbound, sendSms, verifyWebhookSignature } from './gateway.mjs';
+import { gatewayFromEnv, normalizeCallEvent, normalizeInbound, sendSms, verifyWebhookSignature } from './gateway.mjs';
 import { createStore } from './store.mjs';
 
 const MIME = {
@@ -146,6 +146,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       mode: config.gateway.configured ? 'android-sms-gateway' : 'demo',
     },
     threads: store.listThreads().map(({ seeded, ...thread }) => thread),
+    calls: store.listCalls(),
     ...extra,
   });
 
@@ -162,14 +163,18 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
 
   const broadcastState = (extra = {}) => broadcast('state', statePayload(extra));
 
-  function contactNameFor(phone) {
+  function contactLookup(phone) {
     const digits = String(phone).replace(/[^\d]/g, '');
     const match = contacts.find((c) => {
       const other = String(c.phone).replace(/[^\d]/g, '');
       if (!digits || !other) return false;
       return other === digits || (digits.length >= 7 && other.slice(-10) === digits.slice(-10));
     });
-    return match?.name || String(phone);
+    return match?.name || null;
+  }
+
+  function contactNameFor(phone) {
+    return contactLookup(phone) || String(phone);
   }
 
   function isAuthorized(req, url) {
@@ -232,15 +237,36 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       return sendJson(res, 400, { ok: false, error: 'invalid JSON' });
     }
     const inbound = normalizeInbound(body);
-    if (!inbound) return sendJson(res, 400, { ok: false, error: 'not an sms:received event' });
+    if (!inbound) {
+      const call = normalizeCallEvent(body);
+      if (!call) return sendJson(res, 400, { ok: false, error: 'not an sms:received or call event' });
+      const entry = store.recordCall({
+        callId: call.callId,
+        phone: call.phone,
+        name: call.contactName || contactLookup(call.phone) || call.phone,
+        startedAt: call.startedAt,
+        endedAt: call.endedAt,
+        answered: call.answered,
+        durationSec: call.durationSec,
+      });
+      logger.log(`call: ${call.event} ${call.phone} (${entry.id}) -> ${entry.direction}`);
+      broadcastState({ inboundCall: { callId: entry.id, phone: entry.phone, direction: entry.direction } });
+      return sendJson(res, 200, { ok: true, callId: entry.id, direction: entry.direction });
+    }
 
     const thread =
       store.findThreadByPhone(inbound.sender) ||
       store.openThread({ name: contactNameFor(inbound.sender), phone: inbound.sender });
+    const messageId = inbound.messageId ? `m-${inbound.messageId}` : undefined;
+    // Retries from the phone resend the same messageId: keep the stored message once.
+    const existingMessage = messageId && thread.messages.find((m) => m.id === messageId);
+    if (existingMessage) {
+      return sendJson(res, 200, { ok: true, threadId: thread.id, messageId, duplicate: true });
+    }
     const appended = store.appendMessage(
       thread.id,
       {
-        id: inbound.messageId ? `m-${inbound.messageId}` : undefined,
+        id: messageId,
         sender: 'them',
         text: inbound.text,
         timestamp: timeLabel(inbound.receivedAt),
@@ -422,6 +448,13 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
             broadcastState();
             return sendJson(res, 200, statePayload());
           }
+        }
+        const callMatch = pathname.match(/^\/api\/calls\/([^/]+)$/);
+        if (req.method === 'DELETE' && callMatch) {
+          const removed = store.deleteCall(decodeURIComponent(callMatch[1]));
+          if (!removed) return sendJson(res, 404, { ok: false, error: 'unknown call' });
+          broadcastState();
+          return sendJson(res, 200, statePayload());
         }
         if (req.method === 'POST' && pathname === '/api/devices') {
           const body = await readJson(req);

@@ -1,0 +1,115 @@
+package app.petros.call
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.IBinder
+import android.telephony.TelephonyManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/** Foreground service that keeps the outbox flushing to the server. */
+class ListenerService : Service() {
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private var callReceiver: BroadcastReceiver? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+        startForeground(NOTIFICATION_ID, buildNotification())
+        Prefs.setListening(this, true)
+        registerCallReceiver()
+        scope.launch {
+            while (isActive) {
+                runCatching { Uploader.flush(applicationContext) }
+                delay(2000)
+            }
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
+
+    override fun onDestroy() {
+        callReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
+        callReceiver = null
+        Prefs.setListening(this, false)
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    private fun registerCallReceiver() {
+        if (callReceiver != null) return
+        val receiver = CallReceiver()
+        val filter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
+        ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
+        callReceiver = receiver
+    }
+
+    private fun createChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            getString(R.string.channel_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = getString(R.string.channel_description)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(): Notification {
+        val open = Intent(this, MainActivity::class.java)
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            open,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle(getString(R.string.app_name))
+            .setContentText("Listening for incoming SMS and calls")
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setOngoing(true)
+            .setContentIntent(pending)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "petros_call"
+        private const val NOTIFICATION_ID = 4100
+
+        fun start(ctx: Context) {
+            ContextCompat.startForegroundService(ctx, Intent(ctx, ListenerService::class.java))
+        }
+
+        fun stop(ctx: Context) {
+            ctx.stopService(Intent(ctx, ListenerService::class.java))
+        }
+
+        /** Asks the service to send now; when it is off, uploads once on a worker thread. */
+        fun kick(ctx: Context) {
+            val app = ctx.applicationContext
+            if (Prefs.enabled(app)) {
+                start(app)
+                return
+            }
+            Thread { runCatching { Uploader.flush(app) } }.start()
+        }
+    }
+}
