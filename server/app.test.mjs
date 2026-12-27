@@ -751,7 +751,13 @@ test('messages from an alphanumeric sender id stay in one thread, and a reinstal
           deviceId: oldId,
           payload: {
             messages: [
-              { id: String(index + 1), sender: 'ADLIRAN', message, at: 1700000000000 + index * 1000, direction: 'in' },
+              {
+                id: `${1700000000000 + index * 1000}-ADLIRAN-${index + 1}`,
+                sender: 'ADLIRAN',
+                message,
+                at: 1700000000000 + index * 1000,
+                direction: 'in',
+              },
             ],
           },
         },
@@ -803,7 +809,13 @@ test('messages from an alphanumeric sender id stay in one thread, and a reinstal
           deviceId: newId,
           payload: {
             messages: [
-              { id: String(index + 1), sender: 'ADLIRAN', message, at: 1700000000000 + index * 1000, direction: 'in' },
+              {
+                id: `${1700000000000 + index * 1000}-ADLIRAN-${index + 1}`,
+                sender: 'ADLIRAN',
+                message,
+                at: 1700000000000 + index * 1000,
+                direction: 'in',
+              },
             ],
           },
         },
