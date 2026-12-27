@@ -38,8 +38,48 @@ jobs:
         with:
           gradle-version: '8.7'
 
+      - name: Prepare the stable signing key
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p signing
+          HAS_KEYSTORE=""
+          if gh release view android-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            HAS_KEYSTORE=$(gh release view android-latest --repo "$GITHUB_REPOSITORY" \
+              --json assets --jq '.assets[].name' | grep -x 'petros-call.keystore' || true)
+            if [ -n "$HAS_KEYSTORE" ]; then
+              gh release download android-latest --repo "$GITHUB_REPOSITORY" \
+                --pattern petros-call.keystore --dir signing
+            fi
+          fi
+          if [ ! -f signing/petros-call.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore signing/petros-call.keystore \
+              -alias petros \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -storepass petros-call -keypass petros-call \
+              -dname "CN=Petros Call, O=Petros, C=IR"
+            echo "NEW_KEYSTORE=1" >> "$GITHUB_ENV"
+          fi
+          echo "PETROS_KEYSTORE=$GITHUB_WORKSPACE/signing/petros-call.keystore" >> "$GITHUB_ENV"
+          echo "PETROS_KEY_ALIAS=petros" >> "$GITHUB_ENV"
+          echo "PETROS_KEYSTORE_PASSWORD=petros-call" >> "$GITHUB_ENV"
+          echo "PETROS_KEY_PASSWORD=petros-call" >> "$GITHUB_ENV"
+
       - name: Build the debug APK
+        env:
+          PETROS_VERSION_CODE: ${{ github.run_number }}
         run: gradle -p android assembleDebug --no-daemon --stacktrace
+
+      - name: Report the APK signature
+        run: |
+          set -euo pipefail
+          APK=android/app/build/outputs/apk/debug/app-debug.apk
+          ls -l "$APK"
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | head -1)
+          "$APKSIGNER" verify --print-certs "$APK" | head -5
 
       - name: Keep the APK
         uses: actions/upload-artifact@v4
@@ -58,8 +98,14 @@ jobs:
           if ! gh release view android-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create android-latest --repo "$GITHUB_REPOSITORY" \
               --title "Petros Call Android (latest)" \
-              --notes "Latest debug APK built by CI. Download: https://aipetros.xyz/petros-call/petros-call.apk" \
+              --notes "Latest APK built by CI. Download: https://aipetros.xyz/petros-call/petros-call.apk" \
               --prerelease
           fi
+          # The keystore must be in the release before the first APK it signed, so every
+          # later build downloads the same key and installs over the previous version.
+          if [ "${NEW_KEYSTORE:-}" = "1" ]; then
+            gh release upload android-latest signing/petros-call.keystore --repo "$GITHUB_REPOSITORY" --clobber
+          fi
+          sha256sum petros-call.apk
           gh release upload android-latest petros-call.apk --repo "$GITHUB_REPOSITORY" --clobber
           echo "Published: https://github.com/$GITHUB_REPOSITORY/releases/download/android-latest/petros-call.apk"

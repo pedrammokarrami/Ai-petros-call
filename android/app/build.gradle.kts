@@ -4,6 +4,9 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val keystorePath = System.getenv("PETROS_KEYSTORE").orEmpty()
+val hasStableKey = keystorePath.isNotBlank() && file(keystorePath).exists()
+
 android {
     namespace = "app.petros.call"
     compileSdk = 34
@@ -12,13 +15,32 @@ android {
         applicationId = "app.petros.call"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
+        // CI bumps this per run so a new APK installs over the previous one.
+        versionCode = System.getenv("PETROS_VERSION_CODE")?.toIntOrNull() ?: 1
         versionName = "1.0.0"
     }
 
+    // Every CI run gets a fresh ephemeral key otherwise, and Android refuses to
+    // install an APK over one signed with a different key. The workflow keeps one
+    // stable keystore in the android-latest release and signs every APK with it.
+    signingConfigs {
+        if (hasStableKey) {
+            create("stable") {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("PETROS_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PETROS_KEY_ALIAS") ?: "petros"
+                keyPassword = System.getenv("PETROS_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            if (hasStableKey) signingConfig = signingConfigs.getByName("stable")
+        }
         release {
             isMinifyEnabled = false
+            if (hasStableKey) signingConfig = signingConfigs.getByName("stable")
         }
     }
 
