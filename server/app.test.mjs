@@ -767,7 +767,9 @@ test('messages from an alphanumeric sender id stay in one thread, and a reinstal
       },
       oldSecret,
     );
-    let state = await (await fetch(`${s.base}/api/state`)).json();
+    let state = await (
+      await fetch(`${s.base}/api/state`, { headers: { authorization: 'Bearer 999999' } })
+    ).json();
     assert.equal(state.threads.length, 1, 'the alphanumeric sender id maps to one conversation');
     assert.equal(state.threads[0].messages.length, 4);
 
@@ -808,7 +810,9 @@ test('messages from an alphanumeric sender id stay in one thread, and a reinstal
         newSecret,
       );
     }
-    state = await (await fetch(`${s.base}/api/state`)).json();
+    state = await (
+      await fetch(`${s.base}/api/state`, { headers: { authorization: 'Bearer 999999' } })
+    ).json();
     assert.equal(state.threads.length, 1, 'duplicates collapse into one conversation on the new phone');
     assert.deepEqual(
       state.threads[0].messages.map((m) => m.text),
