@@ -43,5 +43,5 @@ struct HealthResponse: Codable {
     var service: String
     var uptime_s: Int
     var apns: APNsInfo
-    var threads: Int
+    var threads: Int?
 }

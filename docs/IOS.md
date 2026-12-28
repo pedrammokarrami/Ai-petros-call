@@ -21,8 +21,10 @@
    (یا اول SideStore را از خود iloader نصب کن و بعد PetrosCall را روی گوشی از SideStore نصب کن).
 4. روی آیفون: **Settings → General → VPN & Device Management** پروفایل Apple ID را Trust کن و
    اگر خواست **Developer Mode** را روشن کن.
-5. اپ Petros Call را باز کن، آدرس سرور را بگذار `https://aipetros.xyz/petros-call/` و کد ۶ رقمی
-   جفت‌سازی را وارد کن.
+5. اپ Petros Call را باز کن: همان رابط Relay (مثل نسخهٔ وب/اندروید) نمایش داده می‌شود. آدرس سرور
+   پیش‌فرض `https://aipetros.xyz/petros-call/` است (از دکمهٔ چرخ‌دنده در بالای اپ قابل تغییر است) و
+   در صفحهٔ قفل، همان کد ۶ رقمی متغیر اپ اندروید را وارد کن.
+   (برای اتصال دستی هم می‌توانی در Settings کد اصلی `643786` را وارد کنی.)
 
 ## روش ۲ — مستقیم با SideStore
 
