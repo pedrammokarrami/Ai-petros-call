@@ -966,8 +966,8 @@ test('the phone address book syncs to the paired web app', async () => {
     ).json();
     assert.deepEqual(
       state.contacts.map((contact) => contact.name),
-      ['Reza', 'Sara'],
-      'the paired web app gets the phone contacts sorted by name',
+      ['Reza', 'Sara again'],
+      'the paired web app gets the phone contacts sorted by name, one per number',
     );
     assert.equal(state.contacts[0].phone, '+15550002222');
   } finally {
