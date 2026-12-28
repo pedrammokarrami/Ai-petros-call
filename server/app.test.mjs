@@ -117,6 +117,9 @@ function connectAudio(port, query) {
       }
     });
     sock.on('error', reject);
+    sock.on('close', () => {
+      if (!upgraded) reject(new Error('connection closed before the upgrade completed'));
+    });
   });
 }
 

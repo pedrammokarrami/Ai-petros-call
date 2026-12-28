@@ -72,7 +72,7 @@ export function createFrameReader(onFrame) {
 function writeHttpError(socket, status, reason) {
   try {
     socket.write(`HTTP/1.1 ${status} ${reason}\r\nConnection: close\r\n\r\n`);
-    socket.destroy();
+    socket.end();
   } catch {
     /* ignore */
   }
