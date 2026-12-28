@@ -71,6 +71,39 @@ export function PairingSheet({ deviceName, deviceId, onPairAgain, onUnpair, onCl
             Unpairing signs this browser out of the phone. To link again, type the 6-digit code shown
             in the Android app.
           </p>
+
+          <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2">
+            <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">
+              iPhone app (SideStore · free Apple ID)
+            </div>
+            <a
+              href="api/ipa"
+              download="petros-call.ipa"
+              className="w-full min-h-[42px] rounded-full liquid-glass-orb text-[13.5px] font-semibold text-[#1C1C1E] dark:text-[#F2F2F7] flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+            >
+              Download iOS IPA
+            </a>
+            <div className="grid grid-cols-2 gap-2">
+              <a
+                href="install-mac.command"
+                download="install-mac.command"
+                className="min-h-[42px] rounded-full liquid-glass-orb text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center justify-center active:scale-[0.98] transition-all"
+              >
+                Install on Mac
+              </a>
+              <a
+                href="install-windows.cmd"
+                download="install-windows.cmd"
+                className="min-h-[42px] rounded-full liquid-glass-orb text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center justify-center active:scale-[0.98] transition-all"
+              >
+                Install on Windows
+              </a>
+            </div>
+            <p className="text-[11px] text-[#636366] dark:text-[#AEAEB2] text-center leading-snug">
+              The Mac/Windows installers download the IPA and iloader and open it ready to sign in
+              with your free Apple ID.
+            </p>
+          </div>
         </div>
       </div>
     </div>

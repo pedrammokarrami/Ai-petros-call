@@ -1428,6 +1428,31 @@ test('the Android APK is published at /api/apk without auth', async () => {
   }
 });
 
+test('the iPhone IPA is published at /api/ipa for SideStore', async () => {
+  const dir = tempDir('ipa');
+  const ipaPath = path.join(dir, 'petros-call.ipa');
+  fs.writeFileSync(ipaPath, Buffer.from('PK\u0003\u0004fake-ipa-bytes'));
+  const s = await startServer({ API_TOKEN: 'tok_123', IPA_PATH: ipaPath });
+  try {
+    const health = await (await fetch(`${s.base}/api/health`)).json();
+    assert.equal(health.ipa.available, true);
+    assert.equal(health.ipa.bytes, fs.statSync(ipaPath).size);
+    const res = await fetch(`${s.base}/api/ipa`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition'), /petros-call\.ipa/);
+    assert.equal((await res.text()).startsWith('PK'), true);
+  } finally {
+    await s.stop();
+  }
+  const missing = await startServer({ IPA_PATH: path.join(dir, 'missing.ipa') });
+  try {
+    assert.equal((await fetch(`${missing.base}/api/ipa`)).status, 404);
+    assert.equal((await (await fetch(`${missing.base}/api/health`)).json()).ipa.available, false);
+  } finally {
+    await missing.stop();
+  }
+});
+
 test('SSE stream pushes state events after an inbound SMS', async () => {
   const s = await startServer();
   try {

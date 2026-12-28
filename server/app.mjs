@@ -49,6 +49,7 @@ export function createConfig(env = process.env) {
     dataDir,
     distDir: env.DIST_DIR || fileURLToPath(new URL('../dist/', import.meta.url)),
     apkPath: env.APK_PATH || path.join(dataDir, 'petros-call.apk'),
+    ipaPath: env.IPA_PATH || path.join(dataDir, 'petros-call.ipa'),
     tz: env.TZ_NAME || 'Asia/Tehran',
     gateway: gatewayFromEnv(env),
     apns: apnsFromEnv(env),
@@ -782,6 +783,8 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         if (req.method === 'GET' && pathname === '/api/health') {
           const apkFile = path.resolve(config.apkPath);
           const apkExists = fs.existsSync(apkFile);
+          const ipaFile = path.resolve(config.ipaPath);
+          const ipaExists = fs.existsSync(ipaFile);
           return sendJson(res, 200, {
             status: 'ok',
             service: 'petros-call',
@@ -789,6 +792,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
             gateway: { configured: config.gateway.configured, mode: config.gateway.configured ? 'android-sms-gateway' : 'demo' },
             apns: { configured: Boolean(apns?.configured) },
             apk: { available: apkExists, bytes: apkExists ? fs.statSync(apkFile).size : 0 },
+            ipa: { available: ipaExists, bytes: ipaExists ? fs.statSync(ipaFile).size : 0 },
           });
         }
         if (pathname === '/api/apk' && (req.method === 'GET' || req.method === 'HEAD')) {
@@ -806,6 +810,22 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           });
           if (req.method === 'HEAD') return res.end();
           return fs.createReadStream(apkFile).pipe(res);
+        }
+        if (pathname === '/api/ipa' && (req.method === 'GET' || req.method === 'HEAD')) {
+          const ipaFile = path.resolve(config.ipaPath);
+          if (!fs.existsSync(ipaFile)) {
+            res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+            return res.end('IPA not published yet');
+          }
+          const stat = fs.statSync(ipaFile);
+          res.writeHead(200, {
+            'content-type': 'application/octet-stream',
+            'content-length': stat.size,
+            'content-disposition': 'attachment; filename="petros-call.ipa"',
+            'cache-control': 'no-cache',
+          });
+          if (req.method === 'HEAD') return res.end();
+          return fs.createReadStream(ipaFile).pipe(res);
         }
         if (req.method === 'POST' && pathname === '/api/inbox') return await handleInbound(req, res);
         if (req.method === 'POST' && pathname === '/api/commands/poll') return await handleCommandsPoll(req, res);
