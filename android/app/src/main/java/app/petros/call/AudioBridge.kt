@@ -40,6 +40,8 @@ object AudioBridge {
         if (url.isEmpty()) return
         running = true
         routeAudio(app)
+        // Make sure the foreground service carries the microphone type before capture.
+        runCatching { ListenerService.start(app) }
         val ws = MiniWs(
             url,
             onOpen = { Prefs.setLastResult(app, "Live call audio connected") },
