@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Bluetooth, Globe, Lock, Pin, Wifi } from 'lucide-react';
 import {
   transportLabel,
@@ -30,6 +30,14 @@ export function TransportChip({
   onSwitch,
 }: TransportChipProps) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!open) return undefined;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
   const current =
     candidates.find((candidate) => candidate.url === currentUrl) ?? candidates[0];
   const kind: TransportKind = current?.kind ?? 'web';

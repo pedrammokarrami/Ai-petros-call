@@ -77,6 +77,30 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 - **Demo purge.** Seeded demo threads are marked internally and removed once the gateway
   is connected; a paired session only ever sees its own phone's inbox.
 
+## Transports (Web · WiFi · Bluetooth)
+
+The page can reach the phone over three paths and picks the best one automatically:
+
+| Transport | Where it runs | What it carries |
+|---|---|---|
+| **Web** | the cloud server (`https://aipetros.xyz/petros-call/`) | anything, from anywhere |
+| **WiFi** | the Android phone's own local server (`http://<phone-ip>:8090`) | real SMS, calls, contacts and call audio, no internet needed |
+| **Bluetooth** | the same local server over the phone's Bluetooth tethering network (`http://192.168.44.x:8090`) | the same, when there is no shared WiFi |
+
+The phone registers its `localUrls` (WiFi + Bluetooth) and `bluetoothUrls` with
+`POST /api/pair/register`; the server exposes them on `state.device`. The web app shows a
+small **connection chip** with a lock (`src/components/TransportChip.tsx`) that names the
+active transport (`Connection transport: Web|WiFi|Bluetooth`) and opens a menu to switch
+or pin one. Without a pin the order is Web → WiFi → Bluetooth → Web: when the loaded page
+stops answering for a few seconds it navigates to the next reachable transport
+(`src/utils/transport.ts`, `App.tsx`). Switching to a local page passes the cloud address
+and pin in the query string (`?cloud=…&pin=…`) because storage is per origin, and the
+local page stores them before stripping them from the address bar.
+
+The local server also exposes the phone's live call (`state.activeCall`), so the web
+phone rings on an incoming call, and `POST /api/call/action {action: answer|end}` answers
+or ends the call on the SIM.
+
 ## HTTP API
 
 | Method | Path | Auth | Purpose |
@@ -86,6 +110,7 @@ holds real messages. Set the gateway variables from `.env.example` to send real 
 | GET | `/api/events` | token | Server-Sent Events stream (`state` events) |
 | POST | `/api/send` | token | `{threadId, text, attachment?}` → store and deliver: through `/3rdparty/v1/messages` when the HTTP gateway is set, otherwise queued for the paired Android phone, which sends the SMS on its own SIM |
 | POST | `/api/call` | token | `{phone}` → queue a dial command for the paired Android phone (it places the call and reports it as an outgoing call) |
+| POST | `/api/call/action` | token | `{action: "answer" \| "end", phone?}` → queue an answer/end command for the paired phone |
 | POST | `/api/commands/poll` | signature | the Android app collects its queued SMS/call commands |
 | POST | `/api/commands/ack` | signature | the Android app reports a command's result; an SMS message becomes `Server-Routed` or `Failed` |
 | GET | `/api/apk` | none | the latest Android APK (`petros-call.apk`, published to the server on deploy) |

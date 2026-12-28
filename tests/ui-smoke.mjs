@@ -67,7 +67,8 @@ try {
   await transportChip.click();
   const transportMenu = page.getByRole('dialog', { name: 'Connection transport' });
   await transportMenu.waitFor({ timeout: 10000 });
-  await transportMenu.getByRole('button', { name: 'Close connection menu' }).click();
+  await page.keyboard.press('Escape');
+  await transportMenu.waitFor({ state: 'detached', timeout: 10000 });
 
   // The web app is installable as a home-screen app without any developer account.
   const manifestRes = await fetch(`${base}/manifest.webmanifest`);
@@ -205,7 +206,8 @@ try {
   await lockedTransportMenu.getByText('Bluetooth').first().waitFor({ timeout: 10000 });
   await lockedTransportMenu.getByText('192.168.1.20:8090').first().waitFor({ timeout: 10000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-transport-menu.png') });
-  await lockedTransportMenu.getByRole('button', { name: 'Close connection menu' }).click();
+  await lockedPage.keyboard.press('Escape');
+  await lockedTransportMenu.waitFor({ state: 'detached', timeout: 10000 });
 
   // The pairing sheet offers unpair and pair again, and unpairing returns to the lock screen.
   const sessionToken = await lockedPage.evaluate(() => window.localStorage.getItem('petros.token'));
