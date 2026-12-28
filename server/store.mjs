@@ -68,11 +68,26 @@ export function createStore({ dataDir, seed, logger = console }) {
     return true;
   }
 
+  let batchDepth = 0;
+
   function save() {
+    // Inside batch() the whole change is written once at the end instead of on
+    // every message, which matters when a history import adds hundreds of rows.
+    if (batchDepth > 0) return;
     const tmp = `${file}.tmp`;
     fs.mkdirSync(dataDir, { recursive: true });
     fs.writeFileSync(tmp, JSON.stringify(state, null, 2));
     fs.renameSync(tmp, file);
+  }
+
+  function batch(fn) {
+    batchDepth += 1;
+    try {
+      return fn();
+    } finally {
+      batchDepth -= 1;
+      if (batchDepth === 0) save();
+    }
   }
 
   // A paired web session only sees the conversations and calls of its own device.
@@ -466,6 +481,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     file,
     load,
     save,
+    batch,
     applyDeploymentMode,
     listThreads,
     getThread,
