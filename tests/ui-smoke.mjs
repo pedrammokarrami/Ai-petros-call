@@ -91,6 +91,43 @@ try {
   await page.getByText('Inbound from gateway').first().waitFor({ timeout: 10000 });
   await page.screenshot({ path: path.join(shotsDir, 'desktop-inbound.png') });
 
+  // Contacts come from the paired phone's address book, not from hardcoded data.
+  const contactsImport = await fetch(`${base}/api/inbox`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      event: 'contacts:import',
+      deviceId: 'open',
+      payload: { contacts: [{ name: 'Smoke Contact', phone: '+15557654321' }] },
+    }),
+  });
+  assert.equal(contactsImport.status, 200);
+  await page.getByRole('button', { name: /Contacts/ }).first().click();
+  await page.getByText('Smoke Contact').first().waitFor({ timeout: 10000 });
+  await page.getByRole('button', { name: /Messages/ }).first().click();
+
+  // The layout stays inside the viewport at every screen size.
+  for (const [width, height] of [
+    [320, 568],
+    [360, 640],
+    [390, 844],
+    [430, 932],
+    [768, 1024],
+    [1024, 768],
+    [1280, 800],
+    [1440, 900],
+    [1920, 1080],
+  ]) {
+    await page.setViewportSize({ width, height });
+    await page.waitForTimeout(120);
+    const overflow = await page.evaluate(
+      () => document.documentElement.scrollWidth - window.innerWidth,
+    );
+    assert.ok(overflow <= 1, `horizontal overflow ${overflow}px at ${width}x${height}`);
+    await page.screenshot({ path: path.join(shotsDir, `layout-${width}x${height}.png`) });
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+
   // Phone layout keeps the floating tab bar and opens the conversation.
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload({ waitUntil: 'networkidle' });

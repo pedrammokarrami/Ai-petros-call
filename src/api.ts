@@ -7,6 +7,7 @@ export interface ServerSnapshot {
   gateway: { configured: boolean; mode: string };
   threads: MessageThread[];
   calls?: ServerCallRecord[];
+  contacts?: { id: string; name: string; phone: string }[];
   paired?: boolean;
   device?: { id: string; name: string; platform: string } | null;
   inbound?: { threadId: string; name: string; text: string; messageId: string };

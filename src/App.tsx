@@ -11,9 +11,9 @@ import type {
   RouteMode,
   ServerCallRecord,
 } from './types';
-import { INITIAL_CALL_LOGS, INITIAL_CONTACTS } from './data/mockData';
-import { api, ApiError, setToken, type ServerSnapshot } from './api';
+import { api, ApiError, getToken, setToken, type ServerSnapshot } from './api';
 import { findContactByPhone } from './utils/phoneLogic';
+import { CallAudio } from './utils/callAudio';
 import { DesktopSidebar, MobileBottomTabBar } from './components/Navigation';
 import { RecentsView } from './components/RecentsView';
 import { MessagesView } from './components/MessagesView';
@@ -23,13 +23,30 @@ import { UnlockScreen } from './components/UnlockScreen';
 import { PairingSheet } from './components/PairingSheet';
 import { ActiveCallOverlay, IncomingCallOverlay } from './components/CallOverlays';
 
+const AVATAR_COLORS = ['#007AFF', '#34C759', '#FF9500', '#AF52DE', '#FF2D55', '#5856D6', '#30B0C7', '#FF3B30'];
+
+// Every contact comes from the paired phone's address book; nothing is hardcoded here.
+function contactsFromServer(list: ServerSnapshot['contacts']): Contact[] {
+  return (list || []).map((item, index) => ({
+    id: item.id,
+    name: item.name,
+    phone: item.phone,
+    phoneLabel: 'mobile',
+    avatarColor: AVATAR_COLORS[index % AVATAR_COLORS.length],
+    favorite: false,
+    preferredRoute: 'audio',
+    routeMode: 'server-routed',
+    notes: '',
+  }));
+}
+
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('recents');
   const [globalRouteMode, setGlobalRouteMode] = useState<RouteMode>('server-routed');
 
-  const [contacts, setContacts] = useState<Contact[]>(INITIAL_CONTACTS);
-  const [callLogs, setCallLogs] = useState<CallLogItem[]>(INITIAL_CALL_LOGS);
+  const [contacts, setContacts] = useState<Contact[]>([]);
+  const [callLogs, setCallLogs] = useState<CallLogItem[]>([]);
   const [serverCalls, setServerCalls] = useState<ServerCallRecord[]>([]);
   const [threads, setThreads] = useState<MessageThread[]>([]);
   const [demoMode, setDemoMode] = useState(true);
@@ -41,9 +58,7 @@ export default function App() {
   const [reloadKey, setReloadKey] = useState(0);
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
-  const [selectedContactId, setSelectedContactId] = useState<string | null>(
-    INITIAL_CONTACTS[0]?.id ?? null,
-  );
+  const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
   const [prefillContactNumber, setPrefillContactNumber] = useState<string | null>(null);
 
   const [searchFocusToken, setSearchFocusToken] = useState(0);
@@ -57,10 +72,20 @@ export default function App() {
   const isLocked = locked === true;
 
   const timeoutsRef = useRef<number[]>([]);
+  const callAudioRef = useRef<CallAudio | null>(null);
+
+  const stopCallAudio = () => {
+    callAudioRef.current?.stop();
+    callAudioRef.current = null;
+  };
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    return () => callAudioRef.current?.stop();
+  }, []);
 
   useEffect(() => {
     if (isLocked) return undefined;
@@ -73,6 +98,7 @@ export default function App() {
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
       setServerCalls(Array.isArray(snapshot.calls) ? snapshot.calls : []);
+      setContacts(contactsFromServer(snapshot.contacts));
       if (snapshot.device) {
         setDevice({ id: snapshot.device.id, name: snapshot.device.name });
       }
@@ -236,12 +262,27 @@ export default function App() {
       muted: false,
       speaker: false,
       onHold: false,
-      audioRoute: routeMode === 'server-routed' ? 'Server Bridge' : 'iPhone',
+      audioRoute: 'Connecting audio…',
     });
+
+    // Live two-way call audio with the paired phone over the server relay.
+    stopCallAudio();
+    if (device?.id) {
+      const audio = new CallAudio({
+        deviceId: device.id,
+        token: getToken(),
+        onStatus: (label) => {
+          setActiveCall((prev) => (prev ? { ...prev, audioRoute: label } : prev));
+        },
+      });
+      callAudioRef.current = audio;
+      void audio.start();
+    }
   };
 
   const endActiveCall = (durationSec: number) => {
     if (!activeCall) return;
+    stopCallAudio();
     const newLog: CallLogItem = {
       id: `call-${Date.now()}`,
       contactId: activeCall.contactId,
@@ -259,7 +300,11 @@ export default function App() {
   };
 
   const triggerIncomingDemoCall = () => {
-    const caller = contacts[0] ?? INITIAL_CONTACTS[0];
+    const caller = contacts[0];
+    if (!caller) {
+      showToast('Sync contacts from the phone first');
+      return;
+    }
     setIncomingCall({
       contactId: caller.id,
       name: caller.name,
@@ -466,6 +511,7 @@ export default function App() {
   };
 
   const closeSession = async (hint: string) => {
+    stopCallAudio();
     try {
       await api.logout();
     } catch {
@@ -738,9 +784,10 @@ export default function App() {
           call={activeCall}
           contacts={contacts}
           onEndCall={endActiveCall}
-          onUpdateCall={(patch) =>
-            setActiveCall((prev) => (prev ? { ...prev, ...patch } : null))
-          }
+          onUpdateCall={(patch) => {
+            if (typeof patch.muted === 'boolean') callAudioRef.current?.setMuted(patch.muted);
+            setActiveCall((prev) => (prev ? { ...prev, ...patch } : null));
+          }}
           onAddParticipantToast={(name) => showToast(`Added ${name} to conference`)}
         />
       )}

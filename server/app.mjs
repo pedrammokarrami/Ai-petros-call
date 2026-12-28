@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createAudioRooms, handleAudioUpgrade } from './audio.mjs';
 import { apnsFromEnv, createApns } from './apns.mjs';
 import { gatewayFromEnv, normalizeCallEvent, normalizeInbound, sendSms, verifyWebhookSignature } from './gateway.mjs';
 import { pairCode, verifyPairCode } from './pairing.mjs';
@@ -161,6 +162,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     },
     threads: store.listThreads({ deviceId }).map(({ seeded, ...thread }) => thread),
     calls: store.listCalls({ deviceId }),
+    contacts: store.listContacts({ deviceId }),
     ...extra,
   });
 
@@ -350,6 +352,17 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     const isoOf = (ms) => new Date(ms).toISOString();
     const stableId = (parts) =>
       crypto.createHash('sha1').update(parts.join('|')).digest('hex').slice(0, 16);
+
+    // The phone's address book: replaces the device's contacts with this upload.
+    if (body.event === 'contacts:import') {
+      const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
+      const contacts = Array.isArray(payload.contacts) ? payload.contacts : [];
+      if (!contacts.length) return sendJson(res, 400, { ok: false, error: 'no contacts to import' });
+      const imported = store.importContacts(scopeDevice, contacts);
+      broadcastState();
+      logger.log(`import: contacts:import stored ${imported} for ${scopeDevice || 'unknown'}`);
+      return sendJson(res, 200, { ok: true, imported });
+    }
 
     // History uploaded once by the phone after pairing: existing SMS and call log.
     if (body.event === 'sms:import' || body.event === 'call:import') {
@@ -923,5 +936,29 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
 
   server.store = store;
   server.broadcastState = broadcastState;
+  const audioRooms = createAudioRooms(logger);
+  server.audioRooms = audioRooms;
+  server.on('upgrade', (req, socket, head) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      let pathname = url.pathname;
+      if (config.basePath) {
+        if (!pathname.startsWith(config.basePath + '/')) {
+          socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+          return socket.destroy();
+        }
+        pathname = pathname.slice(config.basePath.length);
+      }
+      if (pathname === '/api/audio') {
+        handleAudioUpgrade(req, socket, head, { store, config, url, logger, rooms: audioRooms });
+        return undefined;
+      }
+      socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
+      return socket.destroy();
+    } catch (err) {
+      logger.error('websocket upgrade failed', err);
+      return socket.destroy();
+    }
+  });
   return server;
 }

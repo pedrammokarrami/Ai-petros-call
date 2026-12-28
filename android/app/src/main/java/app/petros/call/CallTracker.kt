@@ -61,14 +61,17 @@ object CallTracker {
     }
 
     private fun onOffhook(ctx: Context) {
-        if (Prefs.activeCallId(ctx) == null) return
+        val callId = Prefs.activeCallId(ctx) ?: return
         if (!Prefs.activeCallAnswered(ctx)) {
             Prefs.markActiveCallAnswered(ctx, System.currentTimeMillis())
         }
+        // The call is connected: bridge its audio to the paired web app.
+        AudioBridge.start(ctx, callId)
     }
 
     private fun onIdle(ctx: Context) {
         val callId = Prefs.activeCallId(ctx) ?: return
+        AudioBridge.stop(ctx)
         val phone = Prefs.activeCallNumber(ctx)
         val startedAt = Prefs.activeCallStartedAt(ctx)
         val answered = Prefs.activeCallAnswered(ctx)

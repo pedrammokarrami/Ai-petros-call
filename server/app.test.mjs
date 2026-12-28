@@ -5,8 +5,10 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import net from 'node:net';
 import test from 'node:test';
 import { createApp, createConfig } from './app.mjs';
+import { createFrameReader } from './audio.mjs';
 import { pairCode } from './pairing.mjs';
 
 function tempDir(prefix) {
@@ -49,6 +51,73 @@ function sign(secret, body, timestamp = Math.floor(Date.now() / 1000)) {
     .update(String(timestamp))
     .digest('hex');
   return { timestamp: String(timestamp), signature };
+}
+
+// Raw WebSocket client for the audio relay tests (RFC 6455 over net.Socket).
+function maskedFrame(opcode, payload) {
+  const body = Buffer.isBuffer(payload) ? payload : Buffer.from(payload);
+  const mask = crypto.randomBytes(4);
+  const masked = Buffer.from(body);
+  for (let i = 0; i < masked.length; i += 1) masked[i] ^= mask[i % 4];
+  let header;
+  if (body.length < 126) {
+    header = Buffer.from([0x80 | opcode, 0x80 | body.length]);
+  } else {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(body.length, 2);
+  }
+  return Buffer.concat([header, mask, masked]);
+}
+
+function connectAudio(port, query) {
+  return new Promise((resolve, reject) => {
+    const sock = net.connect(port, '127.0.0.1', () => {
+      const key = crypto.randomBytes(16).toString('base64');
+      sock.write(
+        `GET ${query} HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n` +
+          `Sec-WebSocket-Key: ${key}\r\nSec-WebSocket-Version: 13\r\n\r\n`,
+      );
+    });
+    let buffered = Buffer.alloc(0);
+    let upgraded = false;
+    const client = {
+      sock,
+      frames: [],
+      closed: false,
+      sendBinary(bytes) {
+        sock.write(maskedFrame(0x2, Buffer.from(bytes)));
+      },
+      close() {
+        client.closed = true;
+        sock.destroy();
+      },
+    };
+    const onFrame = (opcode, payload) => client.frames.push({ opcode, payload });
+    const readFrames = createFrameReader(onFrame);
+    sock.on('data', (chunk) => {
+      buffered = Buffer.concat([buffered, chunk]);
+      if (!upgraded) {
+        const idx = buffered.indexOf('\r\n\r\n');
+        if (idx === -1) return;
+        const head = buffered.subarray(0, idx).toString();
+        buffered = buffered.subarray(idx + 4);
+        if (!/^HTTP\/1\.1 101/.test(head)) {
+          sock.destroy();
+          reject(new Error(head.split('\r\n')[0]));
+          return;
+        }
+        upgraded = true;
+        resolve(client);
+      }
+      if (upgraded && buffered.length) {
+        readFrames(buffered);
+        buffered = Buffer.alloc(0);
+      }
+    });
+    sock.on('error', reject);
+  });
 }
 
 const SEEDED_THREAD = {
@@ -832,6 +901,134 @@ test('messages from an alphanumeric sender id stay in one thread, and a reinstal
       'duplicate messages are kept once, in order, and live ones are kept',
     );
   } finally {
+    await s.stop();
+  }
+});
+
+test('the phone address book syncs to the paired web app', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = 'e'.repeat(32);
+  const deviceId = 'android-contacts1';
+  const signDevice = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'Contacts phone' }),
+    });
+    const unsigned = await fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        event: 'contacts:import',
+        deviceId,
+        payload: { contacts: [{ name: 'Sara', phone: '+15550001111' }] },
+      }),
+    });
+    assert.equal(unsigned.status, 401, 'the address book is only accepted signed by the phone');
+
+    const body = JSON.stringify({
+      event: 'contacts:import',
+      deviceId,
+      payload: {
+        contacts: [
+          { name: 'Sara', phone: '+15550001111' },
+          { name: 'Sara again', phone: '+1 555 000 1111' },
+          { name: 'Reza', phone: '+15550002222' },
+          { name: '', phone: '+15550003333' },
+        ],
+      },
+    });
+    const upload = await fetch(`${s.base}/api/inbox`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...signDevice(body) },
+      body,
+    });
+    assert.equal(upload.status, 200);
+    assert.equal((await upload.json()).imported, 2, 'one contact per phone number');
+
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const state = await (
+      await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer ${pair.token}` } })
+    ).json();
+    assert.deepEqual(
+      state.contacts.map((contact) => contact.name),
+      ['Reza', 'Sara'],
+      'the paired web app gets the phone contacts sorted by name',
+    );
+    assert.equal(state.contacts[0].phone, '+15550002222');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('live call audio is relayed between the paired phone and the web app', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = 'f'.repeat(32);
+  const deviceId = 'android-audio1';
+  const port = Number(new URL(s.base).port);
+  let phone;
+  let web;
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'Audio phone' }),
+    });
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+
+    await assert.rejects(
+      connectAudio(port, `/api/audio?deviceId=${deviceId}&role=web`),
+      /401/,
+      'an unauthenticated socket is refused',
+    );
+
+    phone = await connectAudio(port, `/api/audio?deviceId=${deviceId}&secret=${secret}&role=phone`);
+    web = await connectAudio(port, `/api/audio?deviceId=${deviceId}&token=${pair.token}&role=web`);
+
+    const wait = async (client, predicate, label) => {
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        const found = client.frames.find(predicate);
+        if (found) return found;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+      throw new Error(`timed out waiting for ${label}`);
+    };
+
+    await wait(web, (frame) => frame.opcode === 0x1 && String(frame.payload).includes('"ready"'), 'ready');
+    phone.sendBinary([1, 2, 3, 4]);
+    const toWeb = await wait(web, (frame) => frame.opcode === 0x2, 'phone audio');
+    assert.deepEqual([...toWeb.payload], [1, 2, 3, 4]);
+
+    web.sendBinary([9, 8, 7]);
+    const toPhone = await wait(phone, (frame) => frame.opcode === 0x2, 'web audio');
+    assert.deepEqual([...toPhone.payload], [9, 8, 7]);
+
+    // A session cannot join another phone's audio room.
+    await assert.rejects(
+      connectAudio(port, `/api/audio?deviceId=android-other&token=${pair.token}&role=web`),
+      /401/,
+    );
+  } finally {
+    phone?.close();
+    web?.close();
     await s.stop();
   }
 });

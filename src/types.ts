@@ -83,7 +83,7 @@ export interface ActiveCallState {
   muted: boolean;
   speaker: boolean;
   onHold: boolean;
-  audioRoute: AudioRouteOption;
+  audioRoute: string;
 }
 
 export interface IncomingCallState {

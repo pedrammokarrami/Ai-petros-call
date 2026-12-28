@@ -1,8 +1,12 @@
 package app.petros.call
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.provider.CallLog
+import android.provider.ContactsContract
 import android.provider.Telephony
+import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -15,6 +19,7 @@ import java.util.UUID
 object HistorySync {
     private const val MAX_SMS = 2000
     private const val MAX_CALLS = 1000
+    private const val MAX_CONTACTS = 4000
     private const val SMS_BATCH = 300
     private const val CALL_BATCH = 200
 
@@ -26,13 +31,50 @@ object HistorySync {
     fun sync(ctx: Context): Boolean {
         val smsOk = runCatching { syncSms(ctx) }.getOrDefault(false)
         val callsOk = runCatching { syncCalls(ctx) }.getOrDefault(false)
-        if (smsOk && callsOk) {
+        val contactsOk = if (
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) ==
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            runCatching { syncContacts(ctx) }.getOrDefault(false)
+        } else {
+            true
+        }
+        if (smsOk && callsOk && contactsOk) {
             Prefs.setLastHistorySync(ctx, System.currentTimeMillis())
             Prefs.setLastResult(ctx, "History synced")
             return true
         }
         Prefs.setLastResult(ctx, "History sync will retry")
         return false
+    }
+
+    /** Uploads the phone's address book so the web app shows real contacts. */
+    private fun syncContacts(ctx: Context): Boolean {
+        val projection = arrayOf(
+            ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Phone.NUMBER,
+        )
+        val rows = JSONArray()
+        ctx.contentResolver.query(
+            ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+            projection,
+            null,
+            null,
+            "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME} ASC",
+        )?.use { cursor ->
+            val nameIndex = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numberIndex = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            while (cursor.moveToNext() && rows.length() < MAX_CONTACTS) {
+                val name = cursor.getString(nameIndex)?.trim().orEmpty()
+                val number = cursor.getString(numberIndex)?.trim().orEmpty()
+                if (name.isEmpty() || number.isEmpty()) continue
+                rows.put(JSONObject().put("name", name.take(120)).put("phone", number.take(60)))
+            }
+        }
+        if (rows.length() == 0) return true
+        val body = envelope(ctx, "contacts:import", JSONObject().put("contacts", rows))
+        val code = Uploader.sendSigned(ctx, body)
+        return code in 200..299
     }
 
     private fun envelope(ctx: Context, event: String, payload: JSONObject): String =

@@ -135,6 +135,11 @@ private fun PetrosCallScreen() {
     val phoneGranted = remember(revision) { granted(ctx, Manifest.permission.READ_PHONE_STATE) }
     val callPhoneGranted = remember(revision) { granted(ctx, Manifest.permission.CALL_PHONE) }
     val callLogGranted = remember(revision) { granted(ctx, Manifest.permission.READ_CALL_LOG) }
+    val contactsGranted = remember(revision) { granted(ctx, Manifest.permission.READ_CONTACTS) }
+    val micGranted = remember(revision) { granted(ctx, Manifest.permission.RECORD_AUDIO) }
+    val bluetoothGranted = remember(revision) {
+        Build.VERSION.SDK_INT < 31 || granted(ctx, Manifest.permission.BLUETOOTH_CONNECT)
+    }
     val notificationsGranted = remember(revision) {
         Build.VERSION.SDK_INT < 33 || granted(ctx, Manifest.permission.POST_NOTIFICATIONS)
     }
@@ -240,21 +245,28 @@ private fun PetrosCallScreen() {
             PermissionRow("Phone state (calls)", phoneGranted)
             PermissionRow("Make calls (from web)", callPhoneGranted)
             PermissionRow("Call log (caller number)", callLogGranted)
+            PermissionRow("Contacts (sync to web)", contactsGranted)
+            PermissionRow("Microphone (live call audio)", micGranted)
+            PermissionRow("Bluetooth headset", bluetoothGranted)
             PermissionRow("Notifications", notificationsGranted)
             Spacer(Modifier.height(10.dp))
             Button(
                 onClick = {
-                    permissionLauncher.launch(
-                        arrayOf(
-                            Manifest.permission.RECEIVE_SMS,
-                            Manifest.permission.SEND_SMS,
-                            Manifest.permission.READ_SMS,
-                            Manifest.permission.READ_PHONE_STATE,
-                            Manifest.permission.CALL_PHONE,
-                            Manifest.permission.READ_CALL_LOG,
-                            Manifest.permission.POST_NOTIFICATIONS,
-                        )
+                    val wanted = mutableListOf(
+                        Manifest.permission.RECEIVE_SMS,
+                        Manifest.permission.SEND_SMS,
+                        Manifest.permission.READ_SMS,
+                        Manifest.permission.READ_PHONE_STATE,
+                        Manifest.permission.CALL_PHONE,
+                        Manifest.permission.READ_CALL_LOG,
+                        Manifest.permission.READ_CONTACTS,
+                        Manifest.permission.RECORD_AUDIO,
+                        Manifest.permission.POST_NOTIFICATIONS,
                     )
+                    if (android.os.Build.VERSION.SDK_INT >= 31) {
+                        wanted.add(Manifest.permission.BLUETOOTH_CONNECT)
+                    }
+                    permissionLauncher.launch(wanted.toTypedArray())
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
             ) { Text("Grant permissions") }

@@ -1,6 +1,6 @@
 // JSON file store for Petros Call (threads, messages, push devices).
 // No native dependencies: the whole state lives in one JSON document under DATA_DIR.
-import { randomUUID } from 'node:crypto';
+import crypto, { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -54,6 +54,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (!Array.isArray(state.sessions)) state.sessions = [];
     if (!Array.isArray(state.calls)) state.calls = [];
     if (!Array.isArray(state.commands)) state.commands = [];
+    if (!Array.isArray(state.contacts)) state.contacts = [];
     return state;
   }
 
@@ -270,8 +271,10 @@ export function createStore({ dataDir, seed, logger = console }) {
           oldThread.deviceId = newToken;
         }
       }
-      for (const call of s.calls) if (call.deviceId === oldToken) call.deviceId = newToken;
-      for (const session of s.sessions) if (session.deviceId === oldToken) session.deviceId = newToken;
+    // Calls are per-device too: a phone's own contacts follow its paired web app.
+    for (const call of s.calls) if (call.deviceId === oldToken) call.deviceId = newToken;
+    for (const contact of s.contacts) if (contact.deviceId === oldToken) contact.deviceId = newToken;
+    for (const session of s.sessions) if (session.deviceId === oldToken) session.deviceId = newToken;
       for (const command of s.commands) {
         if (command.deviceId !== oldToken) continue;
         const createdAt = Date.parse(command.createdAt || '');
@@ -408,6 +411,58 @@ export function createStore({ dataDir, seed, logger = console }) {
     return true;
   }
 
+  // The phone uploads its address book so the web app can show real contacts.
+  function importContacts(deviceId, entries) {
+    const s = load();
+    if (!Array.isArray(s.contacts)) s.contacts = [];
+    const byKey = new Map();
+    for (const contact of s.contacts) {
+      if (contact.deviceId !== deviceId) continue;
+      const key = digitsOf(contact.phone) || String(contact.phone).toLowerCase();
+      byKey.set(key, contact);
+    }
+    let imported = 0;
+    for (const entry of entries.slice(0, 5000)) {
+      const name = String(entry?.name ?? '').trim().slice(0, 120);
+      const phone = String(entry?.phone ?? '').trim().slice(0, 60);
+      if (!name || !phone) continue;
+      const key = digitsOf(phone) || phone.toLowerCase();
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.name = name;
+        existing.phone = phone;
+      } else {
+        const contact = {
+          id: `ct-${deviceId}-${crypto.createHash('sha1').update(`${deviceId}|${key}`).digest('hex').slice(0, 12)}`,
+          deviceId,
+          name,
+          phone,
+        };
+        s.contacts.push(contact);
+        byKey.set(key, contact);
+      }
+      imported += 1;
+    }
+    save();
+    return imported;
+  }
+
+  function listContacts({ deviceId } = {}) {
+    const contacts = load().contacts || [];
+    const scoped = deviceId ? contacts.filter((contact) => contact.deviceId === deviceId) : contacts;
+    // One entry per phone number, newest device first.
+    const seen = new Set();
+    const out = [];
+    for (const contact of scoped) {
+      const key = digitsOf(contact.phone) || String(contact.phone).toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ id: contact.id, name: contact.name, phone: contact.phone });
+    }
+    out.sort((a, b) => a.name.localeCompare(b.name));
+    return out;
+  }
+
   // ---- outbound commands for the paired Android phone -----------------------
 
   // The web app can ask the phone to send an SMS or place a call. A command waits
@@ -504,6 +559,8 @@ export function createStore({ dataDir, seed, logger = console }) {
     recordCall,
     getCall,
     deleteCall,
+    importContacts,
+    listContacts,
     enqueueCommand,
     takePendingCommands,
     getCommand,
