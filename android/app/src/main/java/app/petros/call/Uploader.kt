@@ -135,7 +135,12 @@ object Uploader {
             .put("name", Prefs.deviceName(ctx))
             .put("hardwareId", Prefs.hardwareId(ctx))
             .put("platform", "android")
-            .toString()
+        val urls = LocalServer.localUrls()
+        if (urls.isNotEmpty()) {
+            val array = org.json.JSONArray()
+            for (url in urls) array.put(url)
+            payload.put("localUrls", array)
+        }
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL("$root/api/pair/register").openConnection() as HttpURLConnection).apply {
@@ -145,7 +150,7 @@ object Uploader {
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
-            connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
             connection.responseCode in 200..299
         } catch (_: Exception) {
             false

@@ -3,12 +3,20 @@ import { LogOut, RefreshCw, Smartphone } from 'lucide-react';
 interface PairingSheetProps {
   deviceName?: string | null;
   deviceId?: string | null;
+  localUrls?: string[];
   onPairAgain: () => void;
   onUnpair: () => void;
   onClose: () => void;
 }
 
-export function PairingSheet({ deviceName, deviceId, onPairAgain, onUnpair, onClose }: PairingSheetProps) {
+export function PairingSheet({
+  deviceName,
+  deviceId,
+  localUrls = [],
+  onPairAgain,
+  onUnpair,
+  onClose,
+}: PairingSheetProps) {
   return (
     <div
       role="dialog"
@@ -71,6 +79,48 @@ export function PairingSheet({ deviceName, deviceId, onPairAgain, onUnpair, onCl
             Unpairing signs this browser out of the phone. To link again, type the 6-digit code shown
             in the Android app.
           </p>
+
+          {localUrls.length > 0 && (
+            <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2">
+              <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">
+                Phone local address (WiFi / Bluetooth)
+              </div>
+              {localUrls.map((url) => (
+                <a
+                  key={url}
+                  href={`${url}/`}
+                  className="w-full min-h-[42px] rounded-full liquid-glass-orb text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                >
+                  Open {url.replace(/^https?:\/\//, '')}
+                </a>
+              ))}
+              <p className="text-[11px] text-[#636366] dark:text-[#AEAEB2] text-center leading-snug">
+                Works without internet on the same WiFi, or over the phone&apos;s Bluetooth
+                tethering network.
+              </p>
+            </div>
+          )}
+
+          {localUrls.length > 0 && (
+            <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2">
+              <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">
+                Phone local address (WiFi / Bluetooth)
+              </div>
+              {localUrls.map((url) => (
+                <a
+                  key={url}
+                  href={`${url}/`}
+                  className="w-full min-h-[42px] rounded-full liquid-glass-orb text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+                >
+                  Open {url.replace(/^https?:\/\//, '')}
+                </a>
+              ))}
+              <p className="text-[11px] text-[#636366] dark:text-[#AEAEB2] text-center leading-snug">
+                Works without internet on the same WiFi, or over the phone&apos;s Bluetooth
+                tethering network.
+              </p>
+            </div>
+          )}
 
           <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2">
             <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">

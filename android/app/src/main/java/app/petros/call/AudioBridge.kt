@@ -29,30 +29,69 @@ object AudioBridge {
     private var track: AudioTrack? = null
     private var audioManager: AudioManager? = null
     private var captureThread: Thread? = null
+    private var keepAlive: Thread? = null
     private val playLock = Any()
     @Volatile private var usingBluetooth = false
+
+    /** Frames captured from the call microphone also go to a web page on the local network. */
+    @Volatile var localSink: ((ByteArray) -> Unit)? = null
+
+    fun playLocal(data: ByteArray) = play(data)
 
     @Synchronized
     fun start(ctx: Context, callId: String) {
         if (running) return
         val app = ctx.applicationContext
-        val url = audioUrl(app)
-        if (url.isEmpty()) return
+        userAgentUrl = audioUrl(app)
         running = true
         routeAudio(app)
         // Make sure the foreground service carries the microphone type before capture.
         runCatching { ListenerService.start(app) }
+        connectSocket(app)
+        captureThread = Thread({ captureLoop(app) }, "petros-audio-capture").also { it.start() }
+        keepAlive = Thread({
+            while (running) {
+                try {
+                    Thread.sleep(15000)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                val ws = socket
+                if (ws != null && ws.isOpen()) ws.ping()
+            }
+        }, "petros-audio-keepalive").also { it.start() }
+        Prefs.setLastResult(app, "Call audio starting for ${callId.take(20)}")
+    }
+
+    @Volatile private var userAgentUrl: String = ""
+
+    private fun connectSocket(app: Context) {
+        val url = userAgentUrl
+        if (url.isEmpty() || !running) return
         val ws = MiniWs(
             url,
             onOpen = { Prefs.setLastResult(app, "Live call audio connected") },
             onBinary = { bytes -> play(bytes) },
-            onClosed = { Prefs.setLastResult(app, "Live call audio disconnected") },
+            onClosed = {
+                Prefs.setLastResult(app, "Live call audio reconnecting…")
+                if (running && socket === wsRef) {
+                    Thread {
+                        try {
+                            Thread.sleep(1500)
+                        } catch (_: InterruptedException) {
+                            return@Thread
+                        }
+                        if (running) connectSocket(app)
+                    }.start()
+                }
+            },
         )
         socket = ws
+        wsRef = ws
         ws.connect()
-        captureThread = Thread({ captureLoop(app, ws) }, "petros-audio-capture").also { it.start() }
-        Prefs.setLastResult(app, "Call audio starting for ${callId.take(20)}")
     }
+
+    private var wsRef: MiniWs? = null
 
     @Synchronized
     fun stop(ctx: Context) {
@@ -68,8 +107,11 @@ object AudioBridge {
         }
         socket?.close()
         socket = null
+        wsRef = null
         runCatching { captureThread?.interrupt() }
         captureThread = null
+        runCatching { keepAlive?.interrupt() }
+        keepAlive = null
         restoreAudio(ctx.applicationContext)
     }
 
@@ -128,7 +170,7 @@ object AudioBridge {
         usingBluetooth = false
     }
 
-    private fun captureLoop(app: Context, ws: MiniWs) {
+    private fun captureLoop(app: Context) {
         val minBuffer = AudioRecord.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_IN_MONO,
@@ -147,6 +189,7 @@ object AudioBridge {
         }
         if (recorder == null || recorder.state != AudioRecord.STATE_INITIALIZED) {
             runCatching { recorder?.release() }
+            Prefs.setLastResult(app, "Call microphone could not start")
             return
         }
         record = recorder
@@ -164,7 +207,8 @@ object AudioBridge {
                     bytes[index++] = (value and 0xFF).toByte()
                     bytes[index++] = ((value shr 8) and 0xFF).toByte()
                 }
-                ws.sendBinary(bytes, index)
+                socket?.sendBinary(bytes, index)
+                localSink?.invoke(bytes.copyOf(index))
             }
         } catch (_: Exception) {
             // call ended

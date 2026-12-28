@@ -35,6 +35,7 @@ class ListenerService : Service() {
         createChannel()
         promote()
         Prefs.setListening(this, true)
+        runCatching { LocalServer.start(applicationContext) }
         registerCallReceiver()
         scope.launch {
             while (isActive) {
@@ -65,18 +66,32 @@ class ListenerService : Service() {
     private fun promote() {
         val micGranted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
-        val type = if (micGranted) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-        } else {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+        if (micGranted) {
+            val withMic = runCatching {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIFICATION_ID,
+                    buildNotification(),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE,
+                )
+            }.isSuccess
+            if (withMic) return
         }
-        runCatching { ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type) }
+        runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC,
+            )
+        }
     }
 
     override fun onDestroy() {
         callReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
         callReceiver = null
         Prefs.setListening(this, false)
+        runCatching { LocalServer.stop() }
         scope.cancel()
         super.onDestroy()
     }

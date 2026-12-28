@@ -134,6 +134,7 @@ private fun PetrosCallScreen() {
     val sendSmsGranted = remember(revision) { granted(ctx, Manifest.permission.SEND_SMS) }
     val phoneGranted = remember(revision) { granted(ctx, Manifest.permission.READ_PHONE_STATE) }
     val callPhoneGranted = remember(revision) { granted(ctx, Manifest.permission.CALL_PHONE) }
+    val answerCallsGranted = remember(revision) { granted(ctx, Manifest.permission.ANSWER_PHONE_CALLS) }
     val callLogGranted = remember(revision) { granted(ctx, Manifest.permission.READ_CALL_LOG) }
     val contactsGranted = remember(revision) { granted(ctx, Manifest.permission.READ_CONTACTS) }
     val micGranted = remember(revision) { granted(ctx, Manifest.permission.RECORD_AUDIO) }
@@ -244,6 +245,7 @@ private fun PetrosCallScreen() {
             PermissionRow("Send SMS (from web)", sendSmsGranted)
             PermissionRow("Phone state (calls)", phoneGranted)
             PermissionRow("Make calls (from web)", callPhoneGranted)
+            PermissionRow("Answer / end calls (from web)", answerCallsGranted)
             PermissionRow("Call log (caller number)", callLogGranted)
             PermissionRow("Contacts (sync to web)", contactsGranted)
             PermissionRow("Microphone (live call audio)", micGranted)
@@ -258,6 +260,7 @@ private fun PetrosCallScreen() {
                         Manifest.permission.READ_SMS,
                         Manifest.permission.READ_PHONE_STATE,
                         Manifest.permission.CALL_PHONE,
+                        Manifest.permission.ANSWER_PHONE_CALLS,
                         Manifest.permission.READ_CALL_LOG,
                         Manifest.permission.READ_CONTACTS,
                         Manifest.permission.RECORD_AUDIO,
@@ -270,6 +273,27 @@ private fun PetrosCallScreen() {
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
             ) { Text("Grant permissions") }
+        }
+
+        Section(title = "Local WiFi / Bluetooth address") {
+            val localUrls = LocalServer.localUrls()
+            if (localUrls.isEmpty()) {
+                Text(
+                    "Connect this phone to WiFi to serve the web app locally.",
+                    color = Muted,
+                    fontSize = 12.5.sp,
+                )
+            } else {
+                Text(
+                    "Open one of these on the other phone (same WiFi or Bluetooth tethering); no internet needed.",
+                    color = Muted,
+                    fontSize = 12.5.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                localUrls.forEach { url ->
+                    Text(url, color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
         }
 
         Section(title = "Listener") {

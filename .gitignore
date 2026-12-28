@@ -8,6 +8,7 @@ ios/build/
 ios/Payload/
 ios/petros-call.ipa
 ios/PetrosCall.xcodeproj/
+android/app/src/main/assets/web/
 .DS_Store
 *.log
 .env*

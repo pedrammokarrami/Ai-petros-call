@@ -9,7 +9,7 @@ export interface ServerSnapshot {
   calls?: ServerCallRecord[];
   contacts?: { id: string; name: string; phone: string }[];
   paired?: boolean;
-  device?: { id: string; name: string; platform: string } | null;
+  device?: { id: string; name: string; platform: string; localUrls?: string[] } | null;
   inbound?: { threadId: string; name: string; text: string; messageId: string };
   inboundCall?: { callId: string; phone: string; direction: string };
   sendError?: string | null;
@@ -105,6 +105,11 @@ export const api = {
     call<{ ok: boolean; queued?: boolean; commandId?: string }>('call', {
       method: 'POST',
       body: JSON.stringify({ phone, name }),
+    }),
+  callAction: (action: 'answer' | 'end', phone?: string) =>
+    call<{ ok: boolean; queued?: boolean }>('call/action', {
+      method: 'POST',
+      body: JSON.stringify({ action, phone }),
     }),
   send: (threadId: string, text: string, attachment?: MessageAttachment) =>
     call<ServerSnapshot>('send', {

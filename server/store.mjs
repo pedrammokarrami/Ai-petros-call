@@ -188,7 +188,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     return true;
   }
 
-  function registerDevice({ token, platform, sandbox, secret, name, hardwareId }) {
+  function registerDevice({ token, platform, sandbox, secret, name, hardwareId, localUrls }) {
     if (!token) return null;
     const devices = load().devices;
     const existing = devices.find((d) => d.token === token);
@@ -199,6 +199,7 @@ export function createStore({ dataDir, seed, logger = console }) {
         ...(secret ? { secret } : {}),
         ...(name ? { name } : {}),
         ...(hardwareId ? { hardwareId } : {}),
+        ...(localUrls ? { localUrls } : {}),
         seenAt: new Date().toISOString(),
       });
     } else {
@@ -209,6 +210,7 @@ export function createStore({ dataDir, seed, logger = console }) {
         ...(secret ? { secret } : {}),
         ...(name ? { name } : {}),
         ...(hardwareId ? { hardwareId } : {}),
+        ...(localUrls ? { localUrls } : {}),
         seenAt: new Date().toISOString(),
       });
     }

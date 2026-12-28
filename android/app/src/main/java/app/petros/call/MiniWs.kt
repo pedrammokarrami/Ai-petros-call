@@ -82,6 +82,11 @@ class MiniWs(
         sendFrame(0x1, bytes, bytes.size)
     }
 
+    /** Keepalive ping; the relay answers with a pong. */
+    fun ping() {
+        sendFrame(0x9, ByteArray(0), 0)
+    }
+
     fun close() {
         if (!running && socket == null) return
         running = false

@@ -1,0 +1,617 @@
+package app.petros.call
+
+import android.Manifest
+import android.content.Context
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Build
+import android.provider.CallLog
+import android.provider.ContactsContract
+import android.provider.Telephony
+import android.telecom.TelecomManager
+import android.telephony.SmsManager
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Base64
+import java.util.Collections
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Serves the bundled Relay web app on the phone's own network address
+ * (http://<phone-ip>:8090), with a local API over the phone's real SMS, call log
+ * and contacts, plus a local audio WebSocket. Works with no internet on the
+ * same WiFi or over the phone's Bluetooth tethering network.
+ */
+object LocalServer {
+    const val PORT = 8090
+    private const val PREFS = "petros_local"
+
+    @Volatile private var running = false
+    private var serverSocket: ServerSocket? = null
+    private var acceptThread: Thread? = null
+    private val audioClients = CopyOnWriteArrayList<Socket>()
+    private val sseClients = CopyOnWriteArrayList<Socket>()
+
+    fun localUrls(): List<String> {
+        val out = mutableListOf<String>()
+        try {
+            for (iface in NetworkInterface.getNetworkInterfaces() ?: return emptyList()) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (address in iface.inetAddresses) {
+                    if (address is Inet4Address && !address.isLoopbackAddress && address.isSiteLocalAddress) {
+                        out.add("http://${address.hostAddress}:$PORT")
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            /* no interfaces */
+        }
+        return out.distinct()
+    }
+
+    fun start(ctx: Context) {
+        if (running) return
+        running = true
+        val app = ctx.applicationContext
+        acceptThread = Thread({
+            try {
+                val socket = ServerSocket()
+                socket.reuseAddress = true
+                socket.bind(InetSocketAddress(PORT))
+                serverSocket = socket
+                while (running) {
+                    val client = try {
+                        socket.accept()
+                    } catch (_: Exception) {
+                        break
+                    }
+                    Thread({ handleClient(app, client) }, "petros-local-http").start()
+                }
+            } catch (_: Exception) {
+                running = false
+            }
+        }, "petros-local-server").also { it.start() }
+    }
+
+    fun stop() {
+        running = false
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        for (client in audioClients + sseClients) runCatching { client.close() }
+        audioClients.clear()
+        sseClients.clear()
+    }
+
+    // ---- HTTP -----------------------------------------------------------------
+
+    private fun handleClient(ctx: Context, socket: Socket) {
+        try {
+            socket.soTimeout = 0
+            val input = BufferedInputStream(socket.getInputStream())
+            val output = socket.getOutputStream()
+            val requestLine = readLine(input) ?: return
+            val parts = requestLine.split(" ")
+            if (parts.size < 2) return
+            val method = parts[0].uppercase(Locale.US)
+            val rawPath = parts[1]
+            val headers = mutableMapOf<String, String>()
+            while (true) {
+                val line = readLine(input) ?: break
+                if (line.isEmpty()) break
+                val colon = line.indexOf(':')
+                if (colon > 0) headers[line.substring(0, colon).trim().lowercase(Locale.US)] = line.substring(colon + 1).trim()
+            }
+            val path = rawPath.substringBefore('?')
+            if (path == "/api/audio" && headers["upgrade"]?.equals("websocket", true) == true) {
+                attachAudioSocket(socket, input, output, headers["sec-websocket-key"] ?: "")
+                return
+            }
+            if (path == "/api/events") {
+                streamEvents(ctx, socket, output)
+                return
+            }
+            val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
+            val body = if (method == "POST" || method == "PUT") readBody(input, contentLength) else ""
+            route(ctx, method, path, body, output, socket)
+        } catch (_: Exception) {
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun route(ctx: Context, method: String, path: String, body: String, output: OutputStream, socket: Socket) {
+        when {
+            path == "/api/health" -> respondJson(output, 200, JSONObject().put("status", "ok").put("service", "petros-call").put("local", true))
+            path == "/api/state" -> respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            path == "/api/send" && method == "POST" -> {
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                val threadId = json?.optString("threadId").orEmpty()
+                val text = json?.optString("text").orEmpty()
+                val phone = threadId.removePrefix("local-")
+                if (phone.isNotEmpty() && text.isNotEmpty()) sendSms(ctx, phone, text)
+                respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            }
+            path == "/api/call" && method == "POST" -> {
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                val phone = json?.optString("phone").orEmpty()
+                dial(ctx, phone)
+                respondJson(output, 200, JSONObject().put("ok", true).put("queued", true))
+            }
+            path == "/api/call/action" && method == "POST" -> {
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                val action = json?.optString("action").orEmpty()
+                callAction(ctx, action)
+                respondJson(output, 200, JSONObject().put("ok", true))
+            }
+            path == "/api/threads" && method == "POST" -> {
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                val phone = json?.optString("phone").orEmpty()
+                val name = json?.optString("name").orEmpty()
+                if (phone.isNotEmpty() && name.isNotEmpty()) rememberThread(ctx, phone, name)
+                respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            }
+            path.startsWith("/api/threads/") && (method == "POST" || method == "DELETE") -> {
+                val id = Uri.decode(path.removePrefix("/api/threads/").substringBefore("/"))
+                if (method == "DELETE") forgetThread(ctx, id.removePrefix("local-"))
+                respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            }
+            path.startsWith("/api/calls/") && method == "DELETE" ->
+                respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            path == "/api/pair/logout" -> respondJson(output, 200, JSONObject().put("ok", true))
+            path.startsWith("/api/") -> respondJson(output, 404, JSONObject().put("ok", false).put("error", "unknown endpoint"))
+            method == "GET" || method == "HEAD" -> serveAsset(ctx, path, output, method == "HEAD")
+            else -> respondText(output, 405, "text/plain; charset=utf-8", "Method not allowed")
+        }
+    }
+
+    private fun serveAsset(ctx: Context, path: String, output: OutputStream, headOnly: Boolean) {
+        var rel = path.trimStart('/')
+        if (rel.isEmpty()) rel = "index.html"
+        if (rel.contains("..")) rel = "index.html"
+        val bytes = try {
+            val stream = ctx.assets.open("web/$rel")
+            stream.use { it.readBytes() }
+        } catch (_: Exception) {
+            if (rel.contains('.')) {
+                respondText(output, 404, "text/plain; charset=utf-8", "Not found")
+                return
+            }
+            try {
+                ctx.assets.open("web/index.html").use { it.readBytes() }
+            } catch (_: Exception) {
+                respondText(output, 404, "text/plain; charset=utf-8", "Web app not bundled")
+                return
+            }
+        }
+        val mime = when (rel.substringAfterLast('.', "").lowercase(Locale.US)) {
+            "html" -> "text/html; charset=utf-8"
+            "js" -> "text/javascript; charset=utf-8"
+            "css" -> "text/css; charset=utf-8"
+            "json" -> "application/json; charset=utf-8"
+            "webmanifest" -> "application/manifest+json; charset=utf-8"
+            "svg" -> "image/svg+xml"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "ico" -> "image/x-icon"
+            "woff2" -> "font/woff2"
+            else -> "application/octet-stream"
+        }
+        val header = "HTTP/1.1 200 OK\r\nContent-Type: $mime\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"
+        output.write(header.toByteArray(Charsets.UTF_8))
+        if (!headOnly) output.write(bytes)
+        output.flush()
+    }
+
+    private fun respondJson(output: OutputStream, status: Int, json: JSONObject) =
+        respondText(output, status, "application/json; charset=utf-8", json.toString())
+
+    private fun respondText(output: OutputStream, status: Int, mime: String, text: String) {
+        val body = text.toByteArray(Charsets.UTF_8)
+        val reason = if (status == 200) "OK" else "Error"
+        val header = "HTTP/1.1 $status $reason\r\nContent-Type: $mime\r\nContent-Length: ${body.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n"
+        output.write(header.toByteArray(Charsets.UTF_8))
+        output.write(body)
+        output.flush()
+    }
+
+    private fun readLine(input: InputStream): String? {
+        val builder = StringBuilder()
+        while (true) {
+            val b = input.read()
+            if (b < 0) return if (builder.isEmpty()) null else builder.toString()
+            if (b == '\n'.code) return builder.toString().trimEnd('\r')
+            builder.append(b.toChar())
+            if (builder.length > 8192) return builder.toString()
+        }
+    }
+
+    private fun readBody(input: InputStream, length: Int): String {
+        if (length <= 0) return ""
+        val buffer = ByteArray(minOf(length, 2_000_000))
+        var read = 0
+        while (read < buffer.size) {
+            val n = input.read(buffer, read, buffer.size - read)
+            if (n < 0) break
+            read += n
+        }
+        return String(buffer, 0, read, Charsets.UTF_8)
+    }
+
+    // ---- Events (SSE) ---------------------------------------------------------
+
+    private fun streamEvents(ctx: Context, socket: Socket, output: OutputStream) {
+        val header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n"
+        output.write(header.toByteArray(Charsets.UTF_8))
+        output.flush()
+        sseClients.add(socket)
+        try {
+            writeEvent(output, buildState(ctx))
+            while (running) {
+                Thread.sleep(3000)
+                writeEvent(output, buildState(ctx))
+            }
+        } catch (_: Exception) {
+            /* client left */
+        } finally {
+            sseClients.remove(socket)
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun writeEvent(output: OutputStream, state: String) {
+        output.write("event: state\ndata: $state\n\n".toByteArray(Charsets.UTF_8))
+        output.flush()
+    }
+
+    // ---- WebSocket audio ------------------------------------------------------
+
+    private fun attachAudioSocket(socket: Socket, input: InputStream, output: OutputStream, key: String) {
+        val accept = Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()),
+        )
+        output.write(
+            ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(Charsets.UTF_8),
+        )
+        output.flush()
+        audioClients.add(socket)
+        AudioBridge.localSink = { bytes ->
+            for (client in audioClients) {
+                runCatching { client.getOutputStream().write(wsFrame(0x2, bytes)) }
+            }
+        }
+        runCatching { output.write(wsFrame(0x1, "{\"type\":\"ready\",\"role\":\"phone\",\"peers\":[]}".toByteArray())) }
+        try {
+            while (running && !socket.isClosed) {
+                val b0 = input.read()
+                if (b0 < 0) break
+                val b1 = input.read()
+                if (b1 < 0) break
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var length = (b1 and 0x7F).toLong()
+                if (length == 126L) length = ((input.read() shl 8) or input.read()).toLong()
+                else if (length == 127L) {
+                    var value = 0L
+                    for (i in 0 until 8) value = (value shl 8) or input.read().toLong()
+                    length = value
+                }
+                val mask = if (masked) ByteArray(4).also { input.read(it) } else null
+                val payload = ByteArray(length.toInt().coerceIn(0, 1_000_000))
+                var read = 0
+                while (read < payload.size) {
+                    val n = input.read(payload, read, payload.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+                when (opcode) {
+                    0x2 -> AudioBridge.playLocal(payload)
+                    0x8 -> break
+                    0x9 -> runCatching { output.write(wsFrame(0xA, payload)) }
+                    else -> {}
+                }
+            }
+        } catch (_: Exception) {
+            /* closed */
+        } finally {
+            audioClients.remove(socket)
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun wsFrame(opcode: Int, payload: ByteArray): ByteArray {
+        val out = ByteArrayOutputStream()
+        out.write(0x80 or opcode)
+        when {
+            payload.size < 126 -> out.write(payload.size)
+            payload.size < 65536 -> {
+                out.write(126)
+                out.write((payload.size shr 8) and 0xFF)
+                out.write(payload.size and 0xFF)
+            }
+            else -> {
+                out.write(127)
+                var len = payload.size.toLong()
+                val bytes = ByteArray(8)
+                for (i in 7 downTo 0) {
+                    bytes[i] = (len and 0xFF).toByte()
+                    len = len shr 8
+                }
+                out.write(bytes)
+            }
+        }
+        out.write(payload)
+        return out.toByteArray()
+    }
+
+    // ---- Local actions --------------------------------------------------------
+
+    private fun sendSms(ctx: Context, phone: String, text: String) {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val sms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+            val parts = sms.divideMessage(text)
+            if (parts.size > 1) sms.sendMultipartTextMessage(phone, null, parts, null, null) else sms.sendTextMessage(phone, null, text, null, null)
+            rememberSent(ctx, phone, text)
+        } catch (_: Exception) {
+            /* permission or radio error */
+        }
+    }
+
+    private fun dial(ctx: Context, phone: String) {
+        if (phone.isBlank() || ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val uri = Uri.fromParts("tel", phone, null)
+            val telecom = ctx.getSystemService(TelecomManager::class.java)
+            if (telecom != null) telecom.placeCall(uri, Bundle()) else return
+            CallTracker.beginOutgoing(ctx, "call-local-${System.currentTimeMillis()}", phone)
+        } catch (_: Exception) {
+            /* dial failed */
+        }
+    }
+
+    private fun callAction(ctx: Context, action: String) {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ANSWER_PHONE_CALLS) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val telecom = ctx.getSystemService(TelecomManager::class.java) ?: return
+            if (action == "answer") telecom.acceptRingingCall()
+            else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) telecom.endCall()
+        } catch (_: Exception) {
+            /* ignore */
+        }
+    }
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    private fun rememberSent(ctx: Context, phone: String, text: String) {
+        val sp = prefs(ctx)
+        val root = runCatching { JSONObject(sp.getString("sent", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        val array = root.optJSONArray(phone) ?: JSONArray()
+        array.put(JSONObject().put("id", "local-${System.currentTimeMillis()}").put("text", text).put("at", System.currentTimeMillis()))
+        root.put(phone, array)
+        sp.edit().putString("sent", root.toString()).apply()
+    }
+
+    private fun rememberThread(ctx: Context, phone: String, name: String) {
+        val sp = prefs(ctx)
+        val root = runCatching { JSONObject(sp.getString("threads", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        root.put(phone, name)
+        sp.edit().putString("threads", root.toString()).apply()
+    }
+
+    private fun forgetThread(ctx: Context, phone: String) {
+        val sp = prefs(ctx)
+        val root = runCatching { JSONObject(sp.getString("threads", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        root.remove(phone)
+        val sent = runCatching { JSONObject(sp.getString("sent", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        sent.remove(phone)
+        sp.edit().putString("threads", root.toString()).putString("sent", sent.toString()).apply()
+    }
+
+    // ---- State ----------------------------------------------------------------
+
+    private fun iso(ms: Long): String {
+        val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+        format.timeZone = TimeZone.getTimeZone("UTC")
+        return format.format(Date(ms))
+    }
+
+    private fun clock(ms: Long): String {
+        val format = SimpleDateFormat("h:mm a", Locale.US)
+        return format.format(Date(ms))
+    }
+
+    private data class ContactEntry(val name: String, val phone: String)
+
+    private fun loadContacts(ctx: Context): List<ContactEntry> {
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED) return emptyList()
+        val out = mutableListOf<ContactEntry>()
+        val projection = arrayOf(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME, ContactsContract.CommonDataKinds.Phone.NUMBER)
+        ctx.contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI, projection, null, null, null)?.use { cursor ->
+            val nameIndex = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME)
+            val numberIndex = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            while (cursor.moveToNext() && out.size < 3000) {
+                val name = cursor.getString(nameIndex)?.trim().orEmpty()
+                val number = cursor.getString(numberIndex)?.trim().orEmpty()
+                if (name.isNotEmpty() && number.isNotEmpty()) out.add(ContactEntry(name, number))
+            }
+        }
+        return out
+    }
+
+    private fun digitsOf(raw: String): String = raw.filter { it.isDigit() }
+
+    private fun buildState(ctx: Context): String {
+        val contacts = loadContacts(ctx)
+        val namesByDigits = HashMap<String, String>()
+        for (contact in contacts) {
+            val digits = digitsOf(contact.phone)
+            val key = if (digits.length > 10) digits.takeLast(10) else digits
+            if (key.isNotEmpty()) namesByDigits.putIfAbsent(key, contact.name)
+        }
+        fun nameFor(phone: String): String {
+            val digits = digitsOf(phone)
+            val key = if (digits.length > 10) digits.takeLast(10) else digits
+            return namesByDigits[key] ?: phone
+        }
+
+        val threadsByPhone = LinkedHashMap<String, JSONObject>()
+        val messageIds = HashMap<String, HashSet<String>>()
+        val lastAt = HashMap<String, Long>()
+
+        fun threadFor(phone: String): JSONObject {
+            return threadsByPhone.getOrPut(phone) {
+                JSONObject()
+                    .put("id", "local-$phone")
+                    .put("name", nameFor(phone))
+                    .put("phone", phone)
+                    .put("pinned", false)
+                    .put("unreadCount", 0)
+                    .put("lastTimestamp", "")
+                    .put("routeMode", "server-routed")
+                    .put("messages", JSONArray())
+            }
+        }
+
+        fun addMessage(phone: String, id: String, sender: String, text: String, at: Long, status: String?) {
+            val thread = threadFor(phone)
+            val seen = messageIds.getOrPut(phone) { HashSet() }
+            if (!seen.add(id)) return
+            val message = JSONObject().put("id", id).put("sender", sender).put("text", text).put("timestamp", clock(at))
+            if (status != null) message.put("status", status)
+            thread.getJSONArray("messages").put(message)
+            if ((lastAt[phone] ?: 0L) <= at) {
+                lastAt[phone] = at
+                thread.put("lastTimestamp", clock(at))
+            }
+        }
+
+        // SMS from the phone provider (inbox + sent), capped to the most recent 1500.
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_SMS) == PackageManager.PERMISSION_GRANTED) {
+            val rows = mutableListOf<Triple<String, JSONObject, Long>>()
+            val projection = arrayOf(Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE, Telephony.Sms.TYPE, Telephony.Sms._ID)
+            ctx.contentResolver.query(Telephony.Sms.CONTENT_URI, projection, null, null, "${Telephony.Sms.DATE} ASC")?.use { cursor ->
+                val addressIndex = cursor.getColumnIndexOrThrow(Telephony.Sms.ADDRESS)
+                val bodyIndex = cursor.getColumnIndexOrThrow(Telephony.Sms.BODY)
+                val dateIndex = cursor.getColumnIndexOrThrow(Telephony.Sms.DATE)
+                val typeIndex = cursor.getColumnIndexOrThrow(Telephony.Sms.TYPE)
+                val idIndex = cursor.getColumnIndexOrThrow(Telephony.Sms._ID)
+                while (cursor.moveToNext()) {
+                    val address = cursor.getString(addressIndex)?.trim().orEmpty()
+                    val body = cursor.getString(bodyIndex).orEmpty()
+                    if (address.isEmpty() || body.isEmpty()) continue
+                    val type = cursor.getInt(typeIndex)
+                    val sent = type == Telephony.Sms.MESSAGE_TYPE_SENT
+                    if (!sent && type != Telephony.Sms.MESSAGE_TYPE_INBOX) continue
+                    val date = cursor.getLong(dateIndex)
+                    val rowId = cursor.getLong(idIndex)
+                    rows.add(Triple(address, JSONObject().put("id", "sms-$rowId").put("sender", if (sent) "me" else "them").put("text", body).put("timestamp", clock(date)).also { if (sent) it.put("status", "Delivered") }, date))
+                    if (rows.size > 1500) rows.removeAt(0)
+                }
+            }
+            for ((address, message, date) in rows) {
+                addMessage(address, message.getString("id"), message.getString("sender"), message.getString("text"), date, message.optString("status").takeIf { it.isNotEmpty() })
+            }
+        }
+
+        // Messages sent from the local web page before the provider stores them.
+        val sentRoot = runCatching { JSONObject(prefs(ctx).getString("sent", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        for (phone in sentRoot.keys()) {
+            val array = sentRoot.optJSONArray(phone) ?: continue
+            for (i in 0 until array.length()) {
+                val item = array.getJSONObject(i)
+                addMessage(phone, item.optString("id"), "me", item.optString("text"), item.optLong("at"), "Server-Routed")
+            }
+        }
+        // Threads opened from the local web page that have no message yet.
+        val threadRoot = runCatching { JSONObject(prefs(ctx).getString("threads", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        for (phone in threadRoot.keys()) {
+            if (!threadsByPhone.containsKey(phone)) {
+                val thread = threadFor(phone)
+                thread.put("name", threadRoot.optString(phone, phone))
+            }
+        }
+
+        val threads = JSONArray()
+        val ordered = threadsByPhone.values.sortedByDescending { lastAt[it.getString("phone")] ?: 0L }
+        for (thread in ordered) threads.put(thread)
+
+        val calls = JSONArray()
+        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CALL_LOG) == PackageManager.PERMISSION_GRANTED) {
+            val projection = arrayOf(CallLog.Calls._ID, CallLog.Calls.NUMBER, CallLog.Calls.TYPE, CallLog.Calls.DATE, CallLog.Calls.DURATION, CallLog.Calls.CACHED_NAME)
+            ctx.contentResolver.query(CallLog.Calls.CONTENT_URI, projection, null, null, "${CallLog.Calls.DATE} DESC")?.use { cursor ->
+                val idIndex = cursor.getColumnIndexOrThrow(CallLog.Calls._ID)
+                val numberIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.NUMBER)
+                val typeIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.TYPE)
+                val dateIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DATE)
+                val durationIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.DURATION)
+                val nameIndex = cursor.getColumnIndexOrThrow(CallLog.Calls.CACHED_NAME)
+                var count = 0
+                while (cursor.moveToNext() && count < 200) {
+                    val number = cursor.getString(numberIndex)?.trim().orEmpty()
+                    if (number.isEmpty()) continue
+                    val direction = when (cursor.getInt(typeIndex)) {
+                        CallLog.Calls.INCOMING_TYPE -> "incoming"
+                        CallLog.Calls.OUTGOING_TYPE -> "outgoing"
+                        CallLog.Calls.MISSED_TYPE -> "missed"
+                        else -> continue
+                    }
+                    val date = cursor.getLong(dateIndex)
+                    val duration = cursor.getLong(durationIndex)
+                    val name = cursor.getString(nameIndex)?.takeIf { it.isNotBlank() } ?: nameFor(number)
+                    calls.put(
+                        JSONObject()
+                            .put("id", "local-call-${cursor.getLong(idIndex)}")
+                            .put("phone", number)
+                            .put("name", name)
+                            .put("startedAt", iso(date))
+                            .put("endedAt", iso(date + duration * 1000))
+                            .put("direction", direction)
+                            .put("answered", direction != "missed")
+                            .put("durationSec", duration),
+                    )
+                    count += 1
+                }
+            }
+        }
+
+        val contactsJson = JSONArray()
+        contacts.forEachIndexed { index, contact ->
+            contactsJson.put(JSONObject().put("id", "lc-$index").put("name", contact.name).put("phone", contact.phone))
+        }
+
+        val urls = JSONArray()
+        for (url in localUrls()) urls.put(url)
+
+        val now = System.currentTimeMillis()
+        return JSONObject()
+            .put("ok", true)
+            .put("demo", false)
+            .put("auth", JSONObject().put("required", false))
+            .put("paired", false)
+            .put("device", JSONObject().put("id", "local-phone").put("name", Prefs.deviceName(ctx)).put("platform", "android").put("localUrls", urls))
+            .put("gateway", JSONObject().put("configured", true).put("mode", "local"))
+            .put("threads", threads)
+            .put("calls", calls)
+            .put("contacts", contactsJson)
+            .put("time", clock(now))
+            .put("serverTime", iso(now))
+            .toString()
+    }
+}

@@ -21,6 +21,8 @@ object Commander {
             when (command.kind) {
                 "sms" -> sendSms(ctx, command)
                 "call" -> dial(ctx, command)
+                "call-answer" -> callAction(ctx, command, true)
+                "call-end" -> callAction(ctx, command, false)
                 else -> Uploader.ackCommand(ctx, command.id, false, "unknown command")
             }
         }
@@ -28,6 +30,37 @@ object Commander {
 
     private fun allowed(ctx: Context, permission: String): Boolean =
         ContextCompat.checkSelfPermission(ctx, permission) == PackageManager.PERMISSION_GRANTED
+
+    /** Answers a ringing call or ends the current call on the phone's SIM. */
+    private fun callAction(ctx: Context, command: Command, answer: Boolean) {
+        if (!allowed(ctx, Manifest.permission.ANSWER_PHONE_CALLS)) {
+            Prefs.setLastResult(ctx, "Call control blocked: grant Answer phone calls permission")
+            Uploader.ackCommand(ctx, command.id, false, "ANSWER_PHONE_CALLS permission is not granted on the phone")
+            return
+        }
+        try {
+            val telecom = ctx.getSystemService(TelecomManager::class.java)
+            if (telecom == null) {
+                Uploader.ackCommand(ctx, command.id, false, "no telecom service")
+                return
+            }
+            if (answer) {
+                telecom.acceptRingingCall()
+                Prefs.setLastResult(ctx, "Call answered from the web app")
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    telecom.endCall()
+                } else {
+                    Uploader.ackCommand(ctx, command.id, false, "ending calls needs Android 9+")
+                    return
+                }
+                Prefs.setLastResult(ctx, "Call ended from the web app")
+            }
+            Uploader.ackCommand(ctx, command.id, true)
+        } catch (e: Exception) {
+            Uploader.ackCommand(ctx, command.id, false, e.message ?: "call action failed")
+        }
+    }
 
     private fun sendSms(ctx: Context, command: Command) {
         val phone = command.phone.trim()

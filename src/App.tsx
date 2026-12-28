@@ -53,7 +53,7 @@ export default function App() {
   const [locked, setLocked] = useState<boolean | null>(null);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlockHint, setUnlockHint] = useState<string | null>(null);
-  const [device, setDevice] = useState<{ id: string; name: string } | null>(null);
+  const [device, setDevice] = useState<{ id: string; name: string; localUrls?: string[] } | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -73,6 +73,14 @@ export default function App() {
 
   const timeoutsRef = useRef<number[]>([]);
   const callAudioRef = useRef<CallAudio | null>(null);
+  const deviceRef = useRef(device);
+  deviceRef.current = device;
+  const contactsRef = useRef<Contact[]>(contacts);
+  contactsRef.current = contacts;
+  const activeCallRef = useRef<ActiveCallState | null>(activeCall);
+  activeCallRef.current = activeCall;
+  const incomingCallRef = useRef<IncomingCallState | null>(incomingCall);
+  incomingCallRef.current = incomingCall;
 
   const stopCallAudio = () => {
     callAudioRef.current?.stop();
@@ -100,15 +108,36 @@ export default function App() {
       setServerCalls(Array.isArray(snapshot.calls) ? snapshot.calls : []);
       setContacts(contactsFromServer(snapshot.contacts));
       if (snapshot.device) {
-        setDevice({ id: snapshot.device.id, name: snapshot.device.name });
+        setDevice({
+          id: snapshot.device.id,
+          name: snapshot.device.name,
+          localUrls: snapshot.device.localUrls || [],
+        });
       }
       setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
       if (snapshot.sendError) {
         showToast(`SMS not sent: ${snapshot.sendError}`);
       }
       if (snapshot.inboundCall) {
-        const missed = snapshot.inboundCall.direction === 'missed';
-        showToast(`${missed ? 'Missed call' : 'Call'} · ${snapshot.inboundCall.phone}`);
+        const call = snapshot.inboundCall;
+        if (call.direction === 'incoming' && !activeCallRef.current && !incomingCallRef.current) {
+          const contact = findContactByPhone(contactsRef.current, call.phone);
+          setIncomingCall({
+            contactId: contact?.id,
+            name: contact?.name ?? call.phone,
+            phone: contact?.phone ?? call.phone,
+            avatarUrl: contact?.avatarUrl,
+            avatarColor: contact?.avatarColor ?? '#007AFF',
+            routeMode: 'server-routed',
+            callKind: 'audio',
+            expanded: false,
+          });
+        } else if (call.direction !== 'incoming' && incomingCallRef.current && !activeCallRef.current) {
+          setIncomingCall(null);
+        } else {
+          const missed = call.direction === 'missed';
+          showToast(`${missed ? 'Missed call' : 'Call'} · ${call.phone}`);
+        }
       }
       if (snapshot.inbound) {
         const { threadId, name, text } = snapshot.inbound;
@@ -126,6 +155,35 @@ export default function App() {
       if (cancelled || isOnline === wasOnline) return;
       wasOnline = isOnline;
       showToast(isOnline ? 'Reconnected to Petros Call' : 'Server unreachable — retrying…');
+      if (isOnline) return;
+      // Automatic transport fallback: drop to the phone's local WiFi/Bluetooth
+      // address when it has one and the cloud stays unreachable for a while.
+      const local = (deviceRef.current?.localUrls || [])[0];
+      if (!local) return;
+      let current = '';
+      try {
+        current = window.location.origin;
+      } catch {
+        current = '';
+      }
+      if (current === local) return;
+      const guardKey = `petros.fallback.${local}`;
+      let last = 0;
+      try {
+        last = Number(window.sessionStorage.getItem(guardKey) || '0');
+      } catch {
+        last = 0;
+      }
+      if (Date.now() - last < 120000) return;
+      window.setTimeout(() => {
+        if (cancelled || wasOnline) return;
+        try {
+          window.sessionStorage.setItem(guardKey, String(Date.now()));
+        } catch {
+          /* ignore */
+        }
+        window.location.href = `${local}/`;
+      }, 8000);
     };
 
     const handleError = (err: unknown) => {
@@ -283,6 +341,7 @@ export default function App() {
   const endActiveCall = (durationSec: number) => {
     if (!activeCall) return;
     stopCallAudio();
+    api.callAction('end', activeCall.phone).catch(() => undefined);
     const newLog: CallLogItem = {
       id: `call-${Date.now()}`,
       contactId: activeCall.contactId,
@@ -319,6 +378,9 @@ export default function App() {
 
   const acceptIncomingCall = () => {
     if (!incomingCall) return;
+    if (device?.id) {
+      api.callAction('answer', incomingCall.phone).catch(() => undefined);
+    }
     startCall({
       contactId: incomingCall.contactId,
       name: incomingCall.name,
@@ -331,6 +393,9 @@ export default function App() {
 
   const declineIncomingCall = () => {
     if (!incomingCall) return;
+    if (device?.id) {
+      api.callAction('end', incomingCall.phone).catch(() => undefined);
+    }
     const missedLog: CallLogItem = {
       id: `call-${Date.now()}`,
       contactId: incomingCall.contactId,
@@ -750,6 +815,7 @@ export default function App() {
         <PairingSheet
           deviceName={device?.name}
           deviceId={device?.id}
+          localUrls={device?.localUrls || []}
           onPairAgain={() =>
             void closeSession('Ready for a new phone. Enter the fresh 6-digit code shown there.')
           }

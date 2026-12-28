@@ -1,7 +1,8 @@
 // Live call audio for the web app: streams the microphone to the paired Android
 // phone over the server WebSocket relay and plays the phone's call audio back.
-// Output prefers a connected Bluetooth/headset device when the browser allows it,
-// falling back to the device speaker, and the relay reconnects on its own.
+// The AudioContext is created synchronously inside the user's tap so iOS Safari
+// and WKWebView never leave it suspended; status is only reported as live when
+// audio frames actually flow in both directions.
 
 const SAMPLE_RATE = 16000;
 const FRAME_SAMPLES = 320; // 20 ms at 16 kHz mono PCM16
@@ -11,6 +12,8 @@ export interface CallAudioOptions {
   token: string;
   onStatus: (label: string, live: boolean) => void;
 }
+
+type AudioContextWithSink = AudioContext & { setSinkId?: (id: string) => Promise<void> };
 
 export class CallAudio {
   private readonly deviceId: string | null;
@@ -22,11 +25,23 @@ export class CallAudio {
   private processor: ScriptProcessorNode | null = null;
   private socket: WebSocket | null = null;
   private retryTimer: number | null = null;
+  private statusTimer: number | null = null;
   private stopped = false;
   private nextPlayTime = 0;
   private pending: number[] = [];
-  private outputLabel = 'Speaker';
+  private outputLabel = 'Server';
   private remoteJoined = false;
+  private micBlocked = false;
+  private framesOut = 0;
+  private lastInAt = 0;
+  private lastOutAt = 0;
+  private lastStatus = '';
+  private onVisibility = () => {
+    if (!this.stopped && document.visibilityState === 'visible') {
+      this.context?.resume().catch(() => undefined);
+      this.emitStatus();
+    }
+  };
 
   constructor(options: CallAudioOptions) {
     this.deviceId = options.deviceId;
@@ -36,21 +51,48 @@ export class CallAudio {
 
   async start() {
     this.stopped = false;
+    // Must run synchronously in the tap/click for iOS audio unlock.
+    const Ctor: typeof AudioContext | undefined =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (Ctor) {
+      try {
+        this.context = new Ctor();
+        const nav = navigator as Navigator & { audioSession?: { type?: string } };
+        if (nav.audioSession) nav.audioSession.type = 'play-and-record';
+        void this.context.resume().catch(() => undefined);
+      } catch {
+        this.context = null;
+      }
+    }
+    document.addEventListener('visibilitychange', this.onVisibility);
+    this.onStatus('Connecting audio…', false);
+
     try {
       if (navigator.mediaDevices?.getUserMedia) {
         this.stream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
+      } else {
+        this.micBlocked = true;
       }
     } catch {
       this.stream = null;
+      this.micBlocked = true;
     }
     if (this.stopped) {
       this.stop();
       return;
     }
-    await this.setupContext();
+    await this.setupOutput();
+    this.attachMicrophone();
+    if (this.micBlocked) {
+      this.onStatus('Microphone blocked — receiving only', false);
+    } else {
+      this.context?.resume().catch(() => undefined);
+    }
     this.connect();
+    this.statusTimer = window.setInterval(() => this.emitStatus(), 1000);
   }
 
   setMuted(muted: boolean) {
@@ -61,8 +103,11 @@ export class CallAudio {
 
   stop() {
     this.stopped = true;
+    document.removeEventListener('visibilitychange', this.onVisibility);
     if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+    if (this.statusTimer !== null) window.clearInterval(this.statusTimer);
     this.retryTimer = null;
+    this.statusTimer = null;
     this.remoteJoined = false;
     try {
       this.socket?.close();
@@ -85,14 +130,10 @@ export class CallAudio {
     if (context && context.state !== 'closed') context.close().catch(() => undefined);
   }
 
-  private async setupContext() {
-    const Ctor: typeof AudioContext | undefined =
-      window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Ctor) return;
-    const context = new Ctor();
-    this.context = context;
-
-    // Pick the output path: Bluetooth/headset when present and selectable, else speaker.
+  private async setupOutput() {
+    const context = this.context as AudioContextWithSink | null;
+    if (!context) return;
+    this.outputLabel = 'Server';
     try {
       const devices = await navigator.mediaDevices?.enumerateDevices?.();
       const outputs = (devices || []).filter((device) => device.kind === 'audiooutput');
@@ -101,71 +142,93 @@ export class CallAudio {
       );
       const sinkTarget = bluetooth || outputs[0];
       if (bluetooth) this.outputLabel = 'Bluetooth';
-      const sinkable = context as AudioContext & { setSinkId?: (id: string) => Promise<void> };
-      if (bluetooth && sinkTarget && typeof sinkable.setSinkId === 'function') {
-        await sinkable.setSinkId(sinkTarget.deviceId);
+      if (bluetooth && sinkTarget && typeof context.setSinkId === 'function') {
+        await context.setSinkId(sinkTarget.deviceId).catch(() => {
+          this.outputLabel = 'Server';
+        });
       }
     } catch {
       /* keep the default output */
     }
-
-    if (this.stream && context.createMediaStreamSource) {
-      const source = context.createMediaStreamSource(this.stream);
-      const processor = context.createScriptProcessor(2048, 1, 1);
-      const inputRate = context.sampleRate;
-      processor.onaudioprocess = (event) => {
-        if (this.stopped) return;
-        const input = event.inputBuffer.getChannelData(0);
-        const ratio = inputRate / SAMPLE_RATE;
-        const outLength = Math.floor(input.length / ratio);
-        for (let i = 0; i < outLength; i += 1) {
-          const start = Math.floor(i * ratio);
-          const end = Math.max(start + 1, Math.min(input.length, Math.floor((i + 1) * ratio)));
-          let sum = 0;
-          for (let j = start; j < end; j += 1) sum += input[j];
-          const value = Math.max(-1, Math.min(1, sum / (end - start)));
-          this.pending.push(value < 0 ? value * 0x8000 : value * 0x7fff);
-        }
-        while (this.pending.length >= FRAME_SAMPLES) {
-          const frame = this.pending.splice(0, FRAME_SAMPLES);
-          const bytes = new Uint8Array(FRAME_SAMPLES * 2);
-          for (let i = 0; i < FRAME_SAMPLES; i += 1) {
-            const value = frame[i] | 0;
-            bytes[i * 2] = value & 0xff;
-            bytes[i * 2 + 1] = (value >> 8) & 0xff;
-          }
-          this.send(bytes);
-        }
-      };
-      const silence = context.createGain();
-      silence.gain.value = 0;
-      source.connect(processor);
-      processor.connect(silence);
-      silence.connect(context.destination);
-      this.source = source;
-      this.processor = processor;
-    }
-    try {
-      await context.resume();
-    } catch {
-      /* resume happens on the next gesture */
-    }
   }
 
-  private send(bytes: Uint8Array) {
+  private attachMicrophone() {
+    const context = this.context;
+    if (!context || !this.stream || !context.createMediaStreamSource) return;
+    const source = context.createMediaStreamSource(this.stream);
+    const processor = context.createScriptProcessor(2048, 1, 1);
+    const inputRate = context.sampleRate;
+    processor.onaudioprocess = (event) => {
+      if (this.stopped || this.micBlocked) return;
+      const input = event.inputBuffer.getChannelData(0);
+      const ratio = inputRate / SAMPLE_RATE;
+      const outLength = Math.floor(input.length / ratio);
+      for (let i = 0; i < outLength; i += 1) {
+        const start = Math.floor(i * ratio);
+        const end = Math.max(start + 1, Math.min(input.length, Math.floor((i + 1) * ratio)));
+        let sum = 0;
+        for (let j = start; j < end; j += 1) sum += input[j];
+        const value = Math.max(-1, Math.min(1, sum / (end - start)));
+        this.pending.push(value < 0 ? value * 0x8000 : value * 0x7fff);
+      }
+      while (this.pending.length >= FRAME_SAMPLES) {
+        const frame = this.pending.splice(0, FRAME_SAMPLES);
+        const bytes = new Uint8Array(FRAME_SAMPLES * 2);
+        for (let i = 0; i < FRAME_SAMPLES; i += 1) {
+          const value = frame[i] | 0;
+          bytes[i * 2] = value & 0xff;
+          bytes[i * 2 + 1] = (value >> 8) & 0xff;
+        }
+        if (this.send(bytes)) {
+          this.framesOut += 1;
+          this.lastOutAt = Date.now();
+        }
+      }
+    };
+    const silence = context.createGain();
+    silence.gain.value = 0;
+    source.connect(processor);
+    processor.connect(silence);
+    silence.connect(context.destination);
+    this.source = source;
+    this.processor = processor;
+  }
+
+  private send(bytes: Uint8Array): boolean {
     const socket = this.socket;
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
     try {
       socket.send(bytes);
+      return true;
     } catch {
-      /* reconnects on close */
+      return false;
     }
   }
 
-  private statusLabel(live: boolean) {
-    const base = this.outputLabel === 'Bluetooth' ? 'Bluetooth' : 'Server';
-    if (live) return `Live · ${base}`;
-    return this.outputLabel === 'Bluetooth' ? 'Reconnecting · Bluetooth' : 'Reconnecting audio…';
+  private emitStatus() {
+    if (this.stopped) return;
+    const now = Date.now();
+    const socketOpen = this.socket?.readyState === WebSocket.OPEN;
+    const micLive = !this.micBlocked && now - this.lastOutAt < 4000;
+    const remoteLive = now - this.lastInAt < 4000;
+    let label: string;
+    let live = false;
+    if (!socketOpen) {
+      label = 'Reconnecting audio…';
+    } else if (remoteLive) {
+      label = this.outputLabel === 'Bluetooth' ? 'Live · Bluetooth' : 'Live · Server';
+      live = true;
+    } else if (this.remoteJoined && micLive) {
+      label = 'Connected · waiting for phone audio';
+    } else if (!this.micBlocked && !micLive) {
+      label = 'Microphone not sending — tap Reconnect';
+    } else {
+      label = 'Waiting for the phone…';
+    }
+    if (label !== this.lastStatus) {
+      this.lastStatus = label;
+      this.onStatus(label, live);
+    }
   }
 
   private connect() {
@@ -187,10 +250,11 @@ export class CallAudio {
     this.socket = socket;
     socket.onopen = () => {
       if (this.stopped) return;
-      this.onStatus(this.statusLabel(true), true);
+      this.emitStatus();
     };
     socket.onmessage = (event) => {
       if (event.data instanceof ArrayBuffer) {
+        this.lastInAt = Date.now();
         this.play(event.data);
         return;
       }
@@ -199,14 +263,12 @@ export class CallAudio {
           const message = JSON.parse(event.data) as { type?: string; role?: string; peers?: string[] };
           if (message.type === 'peer' && message.role === 'phone') {
             this.remoteJoined = true;
-            this.onStatus(this.statusLabel(true), true);
           } else if (message.type === 'ready') {
             this.remoteJoined = Boolean(message.peers?.includes('phone'));
-            this.onStatus(this.statusLabel(this.remoteJoined), this.remoteJoined);
           } else if (message.type === 'peer-left' && message.role === 'phone') {
             this.remoteJoined = false;
-            this.onStatus('Waiting for the phone…', false);
           }
+          this.emitStatus();
         } catch {
           /* ignore */
         }
@@ -214,7 +276,7 @@ export class CallAudio {
     };
     socket.onclose = () => {
       if (this.stopped) return;
-      this.onStatus(this.statusLabel(false), false);
+      this.emitStatus();
       this.scheduleRetry();
     };
     socket.onerror = () => {
@@ -239,6 +301,7 @@ export class CallAudio {
     if (!context || this.stopped) return;
     const samples = new Int16Array(buffer);
     if (!samples.length) return;
+    if (context.state === 'suspended') void context.resume().catch(() => undefined);
     try {
       const audioBuffer = context.createBuffer(1, samples.length, SAMPLE_RATE);
       const channel = audioBuffer.getChannelData(0);

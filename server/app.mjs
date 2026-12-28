@@ -152,26 +152,36 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     return timeFormatter.format(Number.isNaN(date.getTime()) ? new Date() : date);
   };
 
-  const statePayload = (extra = {}, deviceId = null) => ({
-    ok: true,
-    demo,
-    auth: { required: authRequired() },
-    paired: Boolean(deviceId),
-    device: deviceId ? publicDevice(deviceId) : null,
-    gateway: {
-      configured: config.gateway.configured,
-      mode: config.gateway.configured ? 'android-sms-gateway' : 'demo',
-    },
-    threads: store.listThreads({ deviceId }).map(({ seeded, ...thread }) => thread),
-    calls: store.listCalls({ deviceId }),
-    contacts: store.listContacts({ deviceId }),
-    ...extra,
-  });
+  const statePayload = (extra = {}, deviceId = null) => {
+    // A master/open session still acts on the latest Android phone, so expose it
+    // as the device too: the web audio room and call controls follow the same phone.
+    const targetId = deviceId || androidDeviceFor(null)?.token || null;
+    return {
+      ok: true,
+      demo,
+      auth: { required: authRequired() },
+      paired: Boolean(deviceId),
+      device: targetId ? publicDevice(targetId) : null,
+      gateway: {
+        configured: config.gateway.configured,
+        mode: config.gateway.configured ? 'android-sms-gateway' : 'demo',
+      },
+      threads: store.listThreads({ deviceId }).map(({ seeded, ...thread }) => thread),
+      calls: store.listCalls({ deviceId }),
+      contacts: store.listContacts({ deviceId }),
+      ...extra,
+    };
+  };
 
   function publicDevice(deviceId) {
     const device = store.getDevice(deviceId);
     if (!device) return null;
-    return { id: device.token, name: device.name || 'Android phone', platform: device.platform || 'android' };
+    return {
+      id: device.token,
+      name: device.name || 'Android phone',
+      platform: device.platform || 'android',
+      localUrls: Array.isArray(device.localUrls) ? device.localUrls : [],
+    };
   }
 
   function writeState(res, payload) {
@@ -609,8 +619,14 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     const hardwareId = typeof body?.hardwareId === 'string' && body.hardwareId.trim()
       ? body.hardwareId.trim().slice(0, 80)
       : undefined;
+    const localUrls = Array.isArray(body?.localUrls)
+      ? body.localUrls
+          .filter((value) => typeof value === 'string' && /^https?:\/\/[A-Za-z0-9.:-]{4,80}$/.test(value.trim()))
+          .map((value) => value.trim().replace(/\/+$/, ''))
+          .slice(0, 8)
+      : undefined;
     const before = store.listDevices().map((device) => ({ ...device }));
-    store.registerDevice({ token: deviceId, platform: 'android', secret, name, hardwareId });
+    store.registerDevice({ token: deviceId, platform: 'android', secret, name, hardwareId, localUrls });
     // The same physical phone signing in with a new token (a reinstall) takes over
     // its earlier threads, calls, sessions and queued commands. Older installs did
     // not send a hardwareId, so a same-named phone without one is matched too.
@@ -883,6 +899,22 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           const command = store.enqueueCommand({ deviceId: device.token, kind: 'call', phone, callId });
           logger.log(`call: queued ${phone} on ${device.token} (${command.id})`);
           return sendJson(res, 200, { ok: true, queued: true, commandId: command.id, callId });
+        }
+        if (req.method === 'POST' && pathname === '/api/call/action') {
+          const body = await readJson(req);
+          const action = String(body?.action ?? '').trim();
+          if (action !== 'answer' && action !== 'end') {
+            return sendJson(res, 400, { ok: false, error: 'action must be answer or end' });
+          }
+          const device = androidDeviceFor(scope);
+          if (!device) return sendJson(res, 200, { ok: true, queued: false });
+          const command = store.enqueueCommand({
+            deviceId: device.token,
+            kind: `call-${action}`,
+            phone: String(body?.phone ?? '').trim(),
+          });
+          logger.log(`call: ${action} queued on ${device.token} (${command.id})`);
+          return sendJson(res, 200, { ok: true, queued: true, commandId: command.id });
         }
         if (req.method === 'POST' && pathname === '/api/threads') {
           const body = await readJson(req);

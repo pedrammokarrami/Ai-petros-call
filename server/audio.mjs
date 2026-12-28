@@ -151,10 +151,19 @@ export function createAudioRooms(logger = console) {
         socket.destroy();
       }
     });
+    const heartbeat = setInterval(() => {
+      try {
+        socket.write(encodeFrame(0x9, Buffer.alloc(0)));
+      } catch {
+        /* ignore */
+      }
+    }, 20000);
+    heartbeat.unref?.();
     let cleaned = false;
     const cleanup = () => {
       if (cleaned) return;
       cleaned = true;
+      clearInterval(heartbeat);
       drop(conn);
       logger.log(`audio: ${conn.role} left room ${conn.deviceId}`);
     };

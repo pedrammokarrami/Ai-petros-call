@@ -1036,6 +1036,67 @@ test('live call audio is relayed between the paired phone and the web app', asyn
   }
 });
 
+test('call actions and local transport URLs reach the paired phone', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = 'c'.repeat(32);
+  const deviceId = 'android-local1';
+  const signDevice = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        deviceId,
+        secret,
+        name: 'Local phone',
+        localUrls: ['http://192.168.1.20:8090'],
+      }),
+    });
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const state = await (
+      await fetch(`${s.base}/api/state`, { headers: { authorization: `Bearer ${pair.token}` } })
+    ).json();
+    assert.deepEqual(state.device.localUrls, ['http://192.168.1.20:8090']);
+
+    const answer = await fetch(`${s.base}/api/call/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${pair.token}` },
+      body: JSON.stringify({ action: 'answer' }),
+    });
+    assert.equal(answer.status, 200);
+    assert.equal((await answer.json()).queued, true);
+
+    const body = JSON.stringify({ deviceId });
+    const poll = await (
+      await fetch(`${s.base}/api/commands/poll`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...signDevice(body) },
+        body,
+      })
+    ).json();
+    assert.equal(poll.commands[0].kind, 'call-answer');
+
+    const bad = await fetch(`${s.base}/api/call/action`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${pair.token}` },
+      body: JSON.stringify({ action: 'explode' }),
+    });
+    assert.equal(bad.status, 400);
+  } finally {
+    await s.stop();
+  }
+});
+
 test('sending a message stores it and produces the demo reply', async () => {
   const s = await startServer();
   try {
