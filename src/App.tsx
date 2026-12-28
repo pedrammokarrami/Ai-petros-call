@@ -136,6 +136,29 @@ export default function App() {
   const phoneIncomingRef = useRef(false);
   const phoneCallSeenRef = useRef(false);
   const phoneDialedRef = useRef(false);
+  const nativeCallRef = useRef<(action: string, phone?: string) => void>(() => undefined);
+  const nativeSessionRef = useRef('');
+
+  // The iPhone app hosts this page in a WKWebView: share the paired session token
+  // with the native CallKit layer and let CallKit actions drive the call UI.
+  const notifyNativeSession = () => {
+    try {
+      const handler = (
+        window as unknown as {
+          webkit?: { messageHandlers?: { petros?: { postMessage: (value: unknown) => void } } };
+        }
+      ).webkit?.messageHandlers?.petros;
+      if (!handler) return;
+      const token = getToken();
+      const base = `${window.location.origin}${window.location.pathname.replace(/[^/]*$/, '')}`;
+      const key = `${token}|${base}`;
+      if (key === nativeSessionRef.current) return;
+      nativeSessionRef.current = key;
+      handler.postMessage({ type: 'session', token, base });
+    } catch {
+      /* not inside the iPhone app */
+    }
+  };
 
   const transportCandidates = useMemo(
     () =>
@@ -191,6 +214,21 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
+
+  useEffect(() => {
+    const win = window as unknown as {
+      petrosCallAction?: (action: string, phone?: string) => void;
+    };
+    win.petrosCallAction = (action: string, phone?: string) => nativeCallRef.current(action, phone);
+    return () => {
+      delete win.petrosCallAction;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (locked === false) notifyNativeSession();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locked, device?.id]);
 
   useEffect(() => {
     return () => callAudioRef.current?.stop();
@@ -571,6 +609,31 @@ export default function App() {
     setIncomingCall(null);
   };
 
+  nativeCallRef.current = (action: string, phone?: string) => {
+    if (action === 'answer') {
+      if (incomingCall) acceptIncomingCall();
+      return;
+    }
+    if (action === 'mute' || action === 'unmute') {
+      const muted = action === 'mute';
+      callAudioRef.current?.setMuted(muted);
+      setActiveCall((prev) => (prev ? { ...prev, muted } : prev));
+      return;
+    }
+    if (action === 'decline' || action === 'end') {
+      if (incomingCall) {
+        declineIncomingCall();
+        return;
+      }
+      if (activeCall) {
+        const durationSec = Math.floor((Date.now() - activeCall.startedAtMs) / 1000);
+        endActiveCall(durationSec);
+        return;
+      }
+      if (phone) api.callAction('end', phone).catch(() => undefined);
+    }
+  };
+
   const openOrCreateThread = (
     name: string,
     phone: string,
@@ -742,6 +805,7 @@ export default function App() {
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
       setReloadKey((k) => k + 1);
+      notifyNativeSession();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         setUnlockError('That code is wrong or already expired. Read the fresh code on your phone.');
@@ -772,6 +836,7 @@ export default function App() {
     setUnlockError(null);
     setUnlockHint(hint);
     setLocked(true);
+    notifyNativeSession();
   };
 
   if (locked === true) {

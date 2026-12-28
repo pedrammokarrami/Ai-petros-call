@@ -56,6 +56,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (!Array.isArray(state.commands)) state.commands = [];
     if (!Array.isArray(state.contacts)) state.contacts = [];
     if (!Array.isArray(state.audioChecks)) state.audioChecks = [];
+    if (!Array.isArray(state.voipTokens)) state.voipTokens = [];
     return state;
   }
 
@@ -596,6 +597,42 @@ export function createStore({ dataDir, seed, logger = console }) {
     }));
   }
 
+  // ---- iOS VoIP push tokens (CallKit) ---------------------------------------
+
+  // The iPhone app registers its PushKit token so an incoming call can ring the
+  // lock screen through CallKit while the app is not in front.
+  function registerVoipToken({ token, deviceId, sandbox, name }) {
+    const s = load();
+    if (!Array.isArray(s.voipTokens)) s.voipTokens = [];
+    const existing = s.voipTokens.find((item) => item.token === token);
+    const details = {
+      token,
+      deviceId: deviceId || existing?.deviceId || null,
+      ...(typeof sandbox === 'boolean' ? { sandbox } : {}),
+      ...(name ? { name } : {}),
+      seenAt: new Date().toISOString(),
+    };
+    if (existing) Object.assign(existing, details);
+    else s.voipTokens.push({ ...details, sandbox: Boolean(sandbox) });
+    if (s.voipTokens.length > 50) s.voipTokens.splice(0, s.voipTokens.length - 50);
+    save();
+    return existing || s.voipTokens[s.voipTokens.length - 1];
+  }
+
+  function listVoipTokens({ deviceId } = {}) {
+    const tokens = load().voipTokens || [];
+    if (!deviceId) return tokens;
+    return tokens.filter((item) => item.deviceId === deviceId || item.deviceId === null);
+  }
+
+  function updateVoipToken(token, patch) {
+    const entry = (load().voipTokens || []).find((item) => item.token === token);
+    if (!entry) return null;
+    Object.assign(entry, patch);
+    save();
+    return entry;
+  }
+
   return {
     file,
     load,
@@ -632,5 +669,8 @@ export function createStore({ dataDir, seed, logger = console }) {
     finishCommand,
     recordAudioCheck,
     listAudioChecks,
+    registerVoipToken,
+    listVoipTokens,
+    updateVoipToken,
   };
 }

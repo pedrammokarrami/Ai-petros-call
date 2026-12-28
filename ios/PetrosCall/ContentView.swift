@@ -6,6 +6,7 @@ import WebKit
 // identical to the web experience. A small native toolbar holds server settings.
 struct ContentView: View {
     @AppStorage("petros.serverUrl") private var serverUrl = "https://aipetros.xyz/petros-call/"
+    @ObservedObject private var callKit = CallKitManager.shared
     @State private var showingSettings = false
     @State private var addressDraft = ""
     @State private var reloadToken = 0
@@ -81,6 +82,14 @@ struct ContentView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
+                        Section("Incoming calls on the lock screen") {
+                            Text("Incoming calls ring through CallKit when the cloud server has an Apple push key (APNs) configured. Answering opens the call audio in the background.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Text(callKit.status)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .navigationTitle("Settings")
                     .navigationBarTitleDisplayMode(.inline)
@@ -108,12 +117,14 @@ struct RelayWebView: UIViewRepresentable {
         configuration.mediaTypesRequiringUserActionForPlayback = []
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.websiteDataStore = .default()
+        configuration.userContentController.add(context.coordinator, name: "petros")
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.keyboardDismissMode = .interactive
         webView.load(URLRequest(url: url))
         context.coordinator.loadedKey = "\(url.absoluteString)#\(reloadToken)"
+        CallKitManager.shared.attach(webView: webView)
         return webView
     }
 
@@ -125,12 +136,24 @@ struct RelayWebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var loadedKey = ""
         private let parent: RelayWebView
 
         init(_ parent: RelayWebView) {
             self.parent = parent
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            guard message.name == "petros", let body = message.body as? [String: Any] else { return }
+            if (body["type"] as? String) == "session" {
+                let base = body["base"] as? String ?? ""
+                let token = body["token"] as? String ?? ""
+                CallKitManager.shared.configure(serverBase: base, sessionToken: token)
+            }
         }
 
         func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -139,6 +162,7 @@ struct RelayWebView: UIViewRepresentable {
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             parent.error = nil
+            CallKitManager.shared.attach(webView: webView)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {

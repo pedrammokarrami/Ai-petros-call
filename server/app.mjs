@@ -342,6 +342,45 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     );
   }
 
+  // A ringing call is pushed to the paired iPhone as a PushKit VoIP notification so
+  // CallKit can show it on the lock screen; the end of the call closes it again.
+  async function pushVoip(deviceId, event, entry) {
+    if (!apns || typeof apns.sendVoip !== 'function' || !apns.configured) return;
+    const ended = event === 'call:ended';
+    const ringing = event === 'call:incoming' && entry.direction === 'incoming';
+    if (!ended && !ringing) return;
+    const tokens = store.listVoipTokens({ deviceId: deviceId || undefined });
+    if (!tokens.length) return;
+    const payload = {
+      callId: entry.id,
+      phone: entry.phone,
+      name: entry.name || entry.phone,
+      direction: entry.direction,
+      event: ended ? 'ended' : 'incoming',
+    };
+    await Promise.all(
+      tokens.map(async (item) => {
+        let result = await apns.sendVoip(item.token, { ...payload, sandbox: Boolean(item.sandbox) });
+        if (
+          !result.ok &&
+          result.status === 400 &&
+          ['BadDeviceToken', 'DeviceTokenNotForTopic'].includes(result.reason)
+        ) {
+          const retry = await apns.sendVoip(item.token, { ...payload, sandbox: !item.sandbox });
+          if (retry.ok) {
+            store.updateVoipToken(item.token, { sandbox: !item.sandbox });
+            logger.log(`apns: voip token switched to ${retry.sandbox ? 'sandbox' : 'production'}`);
+            return;
+          }
+          result = retry;
+        }
+        if (!result.ok && !result.skipped) {
+          logger.warn(`apns: voip push failed: ${result.status || ''} ${result.reason || ''}`);
+        }
+      }),
+    );
+  }
+
   // Each phone signs its requests with its own secret; older setups fall back to
   // the shared webhook secret (or no check at all in local development).
   function verifyDeviceRequest(req, raw, deviceId) {
@@ -403,8 +442,8 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     // Result of the phone's call-audio self-test (tone played and recorded back).
     if (body.event === 'callaudio:report') {
       const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
-      const result = ['pass', 'weak', 'fail'].includes(payload.result) ? payload.result : '';
-      if (!result) return sendJson(res, 400, { ok: false, error: 'result must be pass, weak or fail' });
+      const result = ['pass', 'weak', 'one-way', 'fail'].includes(payload.result) ? payload.result : '';
+      if (!result) return sendJson(res, 400, { ok: false, error: 'result must be pass, one-way, weak or fail' });
       const device = scopeDevice ? store.getDevice(scopeDevice) : null;
       const entry = store.recordAudioCheck({
         deviceId: scopeDevice,
@@ -526,6 +565,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       });
       logger.log(`call: ${call.event} ${call.phone} (${entry.id}) -> ${entry.direction}`);
       broadcastState({ inboundCall: { callId: entry.id, phone: entry.phone, direction: entry.direction } });
+      pushVoip(scopeDevice, String(body.event || ''), entry).catch((err) => logger.warn('apns voip push error', err));
       return sendJson(res, 200, { ok: true, callId: entry.id, direction: entry.direction });
     }
 
@@ -942,6 +982,21 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         if (req.method === 'POST' && pathname === '/api/pair/logout') {
           if (auth.session) store.deleteSession(auth.session.token);
           broadcastState();
+          return sendJson(res, 200, { ok: true });
+        }
+        if (req.method === 'POST' && pathname === '/api/voip/register') {
+          const body = await readJson(req);
+          const token = typeof body?.token === 'string' ? body.token.trim() : '';
+          if (!/^[A-Fa-f0-9]{32,400}$/.test(token)) {
+            return sendJson(res, 400, { ok: false, error: 'a hex PushKit token is required' });
+          }
+          store.registerVoipToken({
+            token: token.toLowerCase(),
+            deviceId: auth.deviceId || null,
+            sandbox: body?.sandbox === true,
+            name: typeof body?.name === 'string' && body.name.trim() ? body.name.trim().slice(0, 60) : undefined,
+          });
+          logger.log(`voip: registered PushKit token for ${auth.deviceId || 'any phone'}`);
           return sendJson(res, 200, { ok: true });
         }
         if (req.method === 'GET' && pathname === '/api/events') {

@@ -68,8 +68,6 @@ export function createApns(config, { http2Module = http2 } = {}) {
   }
 
   function send(deviceToken, { title, body, data = {}, sandbox = config.sandbox, category = 'REPLY' }) {
-    if (!config.configured) return Promise.resolve({ ok: false, skipped: true, reason: 'apns not configured' });
-    const host = sandbox ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
     const payload = JSON.stringify({
       aps: {
         alert: { title, body },
@@ -78,6 +76,42 @@ export function createApns(config, { http2Module = http2 } = {}) {
       },
       ...data,
     });
+    return push(deviceToken, {
+      payload,
+      topic: config.bundleId,
+      pushType: 'alert',
+      priority: '10',
+      sandbox,
+    });
+  }
+
+  // PushKit VoIP notification: wakes the iOS app to show the CallKit call screen on
+  // the lock screen even when the Relay web view is not in front.
+  function sendVoip(
+    deviceToken,
+    { callId, phone, name, direction = 'incoming', event = 'incoming', sandbox = config.sandbox },
+  ) {
+    const payload = JSON.stringify({
+      aps: { 'content-available': 1 },
+      type: event === 'ended' ? 'end-call' : 'incoming-call',
+      callId: callId || '',
+      phone: phone || '',
+      name: name || phone || '',
+      direction,
+    });
+    return push(deviceToken, {
+      payload,
+      topic: `${config.bundleId}.voip`,
+      pushType: 'voip',
+      priority: '10',
+      sandbox,
+      expiration: '0',
+    });
+  }
+
+  function push(deviceToken, { payload, topic, pushType, priority, sandbox, expiration }) {
+    if (!config.configured) return Promise.resolve({ ok: false, skipped: true, reason: 'apns not configured' });
+    const host = sandbox ? 'api.sandbox.push.apple.com' : 'api.push.apple.com';
     return new Promise((resolve) => {
       const client = http2Module.connect(`https://${host}`);
       let settled = false;
@@ -92,9 +126,10 @@ export function createApns(config, { http2Module = http2 } = {}) {
         ':method': 'POST',
         ':path': `/3/device/${deviceToken}`,
         authorization: `bearer ${authToken()}`,
-        'apns-topic': config.bundleId,
-        'apns-push-type': 'alert',
-        'apns-priority': '10',
+        'apns-topic': topic,
+        'apns-push-type': pushType,
+        'apns-priority': priority,
+        ...(expiration !== undefined ? { 'apns-expiration': expiration } : {}),
         'content-type': 'application/json',
       });
       let status = 0;
@@ -113,5 +148,5 @@ export function createApns(config, { http2Module = http2 } = {}) {
     });
   }
 
-  return { configured: config.configured, send, authToken };
+  return { configured: config.configured, send, sendVoip, authToken };
 }

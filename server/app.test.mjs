@@ -1762,3 +1762,96 @@ test('call audio self-test results are stored per phone model and shown in state
     await s.stop();
   }
 });
+
+test('an incoming call rings the paired iPhone through a PushKit VoIP push', async () => {
+  const voip = [];
+  const apnsSender = {
+    configured: true,
+    send: async () => ({ ok: true, status: 200 }),
+    sendVoip: async (token, payload) => {
+      voip.push({ token, payload });
+      return { ok: true, status: 200, sandbox: payload.sandbox };
+    },
+  };
+  const s = await startServer({ PAIR_CODE: '999999' }, { apnsSender });
+  const secret = '7'.repeat(32);
+  const deviceId = 'android-callkit1';
+  const signDevice = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'content-type': 'application/json', 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'CallKit phone' }),
+    });
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const auth = { authorization: `Bearer ${pair.token}`, 'content-type': 'application/json' };
+
+    assert.equal(
+      (await fetch(`${s.base}/api/voip/register`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ token: 'a'.repeat(64) }),
+      })).status,
+      401,
+      'registering a VoIP token needs the paired session',
+    );
+    const registered = await fetch(`${s.base}/api/voip/register`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ token: 'A'.repeat(64), sandbox: true }),
+    });
+    assert.equal(registered.status, 200);
+    assert.equal(
+      (await fetch(`${s.base}/api/voip/register`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ token: 'not-hex' }),
+      })).status,
+      400,
+    );
+
+    const postCall = async (event, payload) => {
+      const body = JSON.stringify({ event, deviceId, payload });
+      const res = await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(body), body });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+    const ringing = await postCall('call:incoming', {
+      callId: 'call-kit-1',
+      number: '+15551234567',
+      startedAt: new Date().toISOString(),
+      direction: 'incoming',
+    });
+    assert.equal(ringing.ok, true);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(voip.length, 1, 'one VoIP push is sent for the ringing call');
+    assert.equal(voip[0].token, 'a'.repeat(64));
+    assert.equal(voip[0].payload.sandbox, true);
+    assert.equal(voip[0].payload.event, 'incoming');
+    assert.equal(voip[0].payload.phone, '+15551234567');
+    assert.equal(voip[0].payload.callId, ringing.callId);
+
+    await postCall('call:ended', {
+      callId: 'call-kit-1',
+      number: '+15551234567',
+      answered: true,
+      durationSec: 3,
+      direction: 'incoming',
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    assert.equal(voip.length, 2, 'the end of the call closes the CallKit screen');
+    assert.equal(voip[1].payload.event, 'ended');
+  } finally {
+    await s.stop();
+  }
+});
