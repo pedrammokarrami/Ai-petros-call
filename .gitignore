@@ -4,6 +4,10 @@ dist/
 data/
 coverage/
 tests/screenshots/
+ios/build/
+ios/Payload/
+ios/petros-call.ipa
+ios/PetrosCall.xcodeproj/
 .DS_Store
 *.log
 .env*

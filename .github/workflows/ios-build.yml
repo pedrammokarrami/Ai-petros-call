@@ -1,0 +1,79 @@
+name: iOS IPA
+
+# Builds the native PetrosCall app without any Apple Developer account and
+# publishes the unsigned IPA for SideStore / iloader signing on the user's Mac
+# or Windows computer (with a free Apple ID).
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  pull_request:
+    paths:
+      - 'ios/**'
+      - '.github/workflows/ios-build.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project
+        run: xcodegen generate --spec ios/project.yml --project ios
+
+      - name: Build the unsigned app
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project ios/PetrosCall.xcodeproj \
+            -scheme PetrosCall \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package the IPA
+        run: |
+          set -euo pipefail
+          APP=ios/build/Build/Products/Release-iphoneos/PetrosCall.app
+          test -d "$APP"
+          rm -rf ios/Payload
+          mkdir -p ios/Payload
+          cp -R "$APP" ios/Payload/
+          (cd ios && zip -qry petros-call.ipa Payload)
+          ls -l ios/petros-call.ipa
+          shasum -a 256 ios/petros-call.ipa
+
+      - name: Keep the IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: petros-call-ios-ipa
+          path: ios/petros-call.ipa
+          if-no-files-found: error
+
+      - name: Publish the IPA to the ios-latest release
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cp ios/petros-call.ipa petros-call.ipa
+          if ! gh release view ios-latest --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create ios-latest --repo "$GITHUB_REPOSITORY" \
+              --title "Petros Call iPhone (latest)" \
+              --notes "Unsigned iOS IPA built by CI. Install with SideStore / iloader: https://aipetros.xyz/petros-call/" \
+              --prerelease
+          fi
+          gh release upload ios-latest petros-call.ipa --repo "$GITHUB_REPOSITORY" --clobber
+          echo "Published: https://github.com/$GITHUB_REPOSITORY/releases/download/ios-latest/petros-call.ipa"
