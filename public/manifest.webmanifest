@@ -1,0 +1,19 @@
+{
+  "name": "Petros Call",
+  "short_name": "Petros Call",
+  "description": "Calls and SMS for your paired Android phone.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0B0C10",
+  "theme_color": "#007AFF",
+  "icons": [
+    {
+      "src": "./favicon.png",
+      "sizes": "any",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

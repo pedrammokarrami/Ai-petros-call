@@ -61,6 +61,16 @@ try {
   await page.goto(base, { waitUntil: 'networkidle' });
   await page.getByText('Relay').first().waitFor({ timeout: 15000 });
 
+  // The web app is installable as a home-screen app without any developer account.
+  const manifestRes = await fetch(`${base}/manifest.webmanifest`);
+  assert.equal(manifestRes.status, 200);
+  assert.match(manifestRes.headers.get('content-type') || '', /manifest\+json/);
+  const manifest = await manifestRes.json();
+  assert.equal(manifest.name, 'Petros Call');
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(manifest.start_url);
+  assert.equal((await fetch(`${base}/sw.js`)).status, 200, 'the service worker is served');
+
   // The APK download button is part of the page.
   const apkLink = page.getByRole('link', { name: /Download Android/i }).first();
   await apkLink.waitFor({ timeout: 10000 });
