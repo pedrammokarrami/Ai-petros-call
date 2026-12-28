@@ -1013,7 +1013,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       // The Windows installer is a .cmd file, which the static publisher refuses
       // to carry, so the server hands it out itself with the download name.
       if (pathname === '/install-windows.cmd') {
-        const installer = path.resolve(config.installersDir || '', 'install-windows.cmd');
+        const installer = path.resolve(config.installersDir || '', 'install-windows.txt');
         if (!fs.existsSync(installer)) {
           res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
           return res.end('installer not found');

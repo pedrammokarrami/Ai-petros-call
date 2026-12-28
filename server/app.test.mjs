@@ -1558,7 +1558,7 @@ test('the Android APK is published at /api/apk without auth', async () => {
 
 test('the Windows installer is served from the installers folder with its download name', async () => {
   const dir = tempDir('installer');
-  fs.writeFileSync(path.join(dir, 'install-windows.cmd'), '@echo install petros call\r\n');
+  fs.writeFileSync(path.join(dir, 'install-windows.txt'), '@echo install petros call\r\n');
   const s = await startServer({ INSTALLERS_DIR: dir });
   try {
     const res = await fetch(`${s.base}/install-windows.cmd`);
