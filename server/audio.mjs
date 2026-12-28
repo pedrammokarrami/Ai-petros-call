@@ -151,12 +151,26 @@ export function createAudioRooms(logger = console) {
         socket.destroy();
       }
     });
+    let cleaned = false;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       drop(conn);
       logger.log(`audio: ${conn.role} left room ${conn.deviceId}`);
     };
     socket.on('close', cleanup);
     socket.on('error', cleanup);
+    // HTTP sockets allow half-open connections; a client that just disappears
+    // sends FIN, which must end the server side or server.close() would wait.
+    socket.on('end', () => {
+      try {
+        socket.end();
+        socket.destroy();
+      } catch {
+        /* ignore */
+      }
+      cleanup();
+    });
     if (head && head.length) read(head);
   }
 
