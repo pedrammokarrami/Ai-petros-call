@@ -48,6 +48,7 @@ export function createConfig(env = process.env) {
     basePath: normalizeBase(env.BASE_PATH),
     dataDir,
     distDir: env.DIST_DIR || fileURLToPath(new URL('../dist/', import.meta.url)),
+    installersDir: env.INSTALLERS_DIR || fileURLToPath(new URL('../installers/', import.meta.url)),
     apkPath: env.APK_PATH || path.join(dataDir, 'petros-call.apk'),
     ipaPath: env.IPA_PATH || path.join(dataDir, 'petros-call.ipa'),
     tz: env.TZ_NAME || 'Asia/Tehran',
@@ -1008,6 +1009,24 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.writeHead(405);
         return res.end();
+      }
+      // The Windows installer is a .cmd file, which the static publisher refuses
+      // to carry, so the server hands it out itself with the download name.
+      if (pathname === '/install-windows.cmd') {
+        const installer = path.resolve(config.installersDir || '', 'install-windows.cmd');
+        if (!fs.existsSync(installer)) {
+          res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
+          return res.end('installer not found');
+        }
+        const stat = fs.statSync(installer);
+        res.writeHead(200, {
+          'content-type': 'text/plain; charset=utf-8',
+          'content-length': stat.size,
+          'content-disposition': 'attachment; filename="install-windows.cmd"',
+          'cache-control': 'no-cache',
+        });
+        if (req.method === 'HEAD') return res.end();
+        return fs.createReadStream(installer).pipe(res);
       }
       return serveStatic(req, res, pathname === '/' ? '/index.html' : pathname);
     } catch (err) {

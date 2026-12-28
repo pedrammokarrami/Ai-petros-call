@@ -1556,6 +1556,27 @@ test('the Android APK is published at /api/apk without auth', async () => {
   }
 });
 
+test('the Windows installer is served from the installers folder with its download name', async () => {
+  const dir = tempDir('installer');
+  fs.writeFileSync(path.join(dir, 'install-windows.cmd'), '@echo install petros call\r\n');
+  const s = await startServer({ INSTALLERS_DIR: dir });
+  try {
+    const res = await fetch(`${s.base}/install-windows.cmd`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-disposition') || '', /install-windows\.cmd/);
+    assert.match(await res.text(), /install petros call/);
+  } finally {
+    await s.stop();
+  }
+
+  const empty = await startServer({ INSTALLERS_DIR: path.join(dir, 'missing') });
+  try {
+    assert.equal((await fetch(`${empty.base}/install-windows.cmd`)).status, 404);
+  } finally {
+    await empty.stop();
+  }
+});
+
 test('the iPhone IPA is published at /api/ipa for SideStore', async () => {
   const dir = tempDir('ipa');
   const ipaPath = path.join(dir, 'petros-call.ipa');
