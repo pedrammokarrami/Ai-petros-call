@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "start": "node server/index.mjs",
-    "test": "node --test server/app.test.mjs server/apns.test.mjs src/utils/phoneLogic.test.ts",
+    "test": "node --test server/app.test.mjs server/apns.test.mjs src/utils/phoneLogic.test.ts src/utils/transport.test.ts",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

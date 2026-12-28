@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { PhoneIncoming, Sun, Moon, Wifi, Radio, Download, Link2 } from 'lucide-react';
 import type {
   ActiveCallState,
@@ -14,7 +14,18 @@ import type {
 import { api, ApiError, getToken, setToken, type ServerSnapshot } from './api';
 import { findContactByPhone } from './utils/phoneLogic';
 import { CallAudio } from './utils/callAudio';
+import {
+  baseUrlOf,
+  buildCandidates,
+  nextTransport,
+  normalizeBase,
+  readSwitchParams,
+  switchUrl,
+  type TransportCandidate,
+  type TransportKind,
+} from './utils/transport';
 import { DesktopSidebar, MobileBottomTabBar } from './components/Navigation';
+import { TransportChip } from './components/TransportChip';
 import { RecentsView } from './components/RecentsView';
 import { MessagesView } from './components/MessagesView';
 import { ContactsView } from './components/ContactsView';
@@ -53,9 +64,39 @@ export default function App() {
   const [locked, setLocked] = useState<boolean | null>(null);
   const [unlockError, setUnlockError] = useState<string | null>(null);
   const [unlockHint, setUnlockHint] = useState<string | null>(null);
-  const [device, setDevice] = useState<{ id: string; name: string; localUrls?: string[] } | null>(null);
+  const [device, setDevice] = useState<{
+    id: string;
+    name: string;
+    localUrls?: string[];
+    bluetoothUrls?: string[];
+  } | null>(null);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
+
+  // Transport state: the page URL is always the transport that is loaded right
+  // now. The cloud URL (learned from the query string on a local page or from
+  // localStorage) and the pin survive switching between origins.
+  const currentUrl = useMemo(() => baseUrlOf(window.location), []);
+  const [cloudUrl, setCloudUrl] = useState<string>(() => {
+    const fromQuery = readSwitchParams(window.location.search).cloudUrl;
+    if (fromQuery) return fromQuery;
+    if (window.location.protocol === 'https:') return currentUrl;
+    try {
+      return normalizeBase(window.localStorage.getItem('petros.transport.cloud') || '');
+    } catch {
+      return '';
+    }
+  });
+  const [transportPin, setTransportPin] = useState<TransportKind | null>(() => {
+    const fromQuery = readSwitchParams(window.location.search).pin;
+    if (fromQuery) return fromQuery;
+    try {
+      const stored = window.localStorage.getItem('petros.transport.pin');
+      return stored === 'web' || stored === 'wifi' || stored === 'bluetooth' ? stored : null;
+    } catch {
+      return null;
+    }
+  });
 
   const [activeThreadId, setActiveThreadId] = useState<string | null>(null);
   const [selectedContactId, setSelectedContactId] = useState<string | null>(null);
@@ -73,14 +114,63 @@ export default function App() {
 
   const timeoutsRef = useRef<number[]>([]);
   const callAudioRef = useRef<CallAudio | null>(null);
-  const deviceRef = useRef(device);
-  deviceRef.current = device;
   const contactsRef = useRef<Contact[]>(contacts);
   contactsRef.current = contacts;
   const activeCallRef = useRef<ActiveCallState | null>(activeCall);
   activeCallRef.current = activeCall;
   const incomingCallRef = useRef<IncomingCallState | null>(incomingCall);
   incomingCallRef.current = incomingCall;
+  // Incoming call overlay that came from the phone's ringing state, and the
+  // active call overlay once the phone reported the same call in progress.
+  const phoneIncomingRef = useRef(false);
+  const phoneCallSeenRef = useRef(false);
+  const phoneDialedRef = useRef(false);
+
+  const transportCandidates = useMemo(
+    () =>
+      buildCandidates({
+        cloudUrl,
+        localUrls: device?.localUrls || [],
+        bluetoothUrls: device?.bluetoothUrls || [],
+        currentUrl,
+      }),
+    [cloudUrl, device?.localUrls, device?.bluetoothUrls, currentUrl],
+  );
+  const transportRef = useRef({
+    candidates: transportCandidates,
+    pin: transportPin,
+    cloudUrl,
+  });
+  transportRef.current = { candidates: transportCandidates, pin: transportPin, cloudUrl };
+
+  // Persist the cloud address and the pin learned from the query string, and
+  // strip them from the address bar so a reload does not repeat them.
+  useEffect(() => {
+    try {
+      if (cloudUrl) window.localStorage.setItem('petros.transport.cloud', cloudUrl);
+      if (transportPin) window.localStorage.setItem('petros.transport.pin', transportPin);
+      else window.localStorage.removeItem('petros.transport.pin');
+    } catch {
+      /* storage may be unavailable */
+    }
+    const params = readSwitchParams(window.location.search);
+    if (params.cloudUrl || params.pin) {
+      try {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('cloud');
+        url.searchParams.delete('pin');
+        window.history.replaceState(null, '', url.pathname + (url.search || '') + url.hash);
+      } catch {
+        /* ignore */
+      }
+    }
+  }, [cloudUrl, transportPin]);
+
+  const sameNumber = (a: string, b: string) => {
+    const left = String(a || '').replace(/[^\d]/g, '');
+    const right = String(b || '').replace(/[^\d]/g, '');
+    return left.length > 0 && left === right;
+  };
 
   const stopCallAudio = () => {
     callAudioRef.current?.stop();
@@ -112,31 +202,53 @@ export default function App() {
           id: snapshot.device.id,
           name: snapshot.device.name,
           localUrls: snapshot.device.localUrls || [],
+          bluetoothUrls: snapshot.device.bluetoothUrls || [],
         });
       }
       setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
       if (snapshot.sendError) {
         showToast(`SMS not sent: ${snapshot.sendError}`);
       }
+      // The phone's live call state: rings the web phone and closes the overlay
+      // again when the call is answered elsewhere or ends on the phone.
+      const phoneCall = snapshot.activeCall ?? null;
+      if (phoneCall?.ringing && !activeCallRef.current && !incomingCallRef.current) {
+        const contact = findContactByPhone(contactsRef.current, phoneCall.phone);
+        phoneIncomingRef.current = true;
+        setIncomingCall({
+          contactId: contact?.id,
+          name: contact?.name ?? phoneCall.phone,
+          phone: contact?.phone ?? phoneCall.phone,
+          avatarUrl: contact?.avatarUrl,
+          avatarColor: contact?.avatarColor ?? '#007AFF',
+          routeMode: 'server-routed',
+          callKind: 'audio',
+          expanded: false,
+        });
+      }
+      if (
+        phoneCall &&
+        activeCallRef.current &&
+        sameNumber(phoneCall.phone, activeCallRef.current.phone)
+      ) {
+        phoneCallSeenRef.current = true;
+      }
+      if (!phoneCall) {
+        if (phoneIncomingRef.current && incomingCallRef.current) {
+          phoneIncomingRef.current = false;
+          setIncomingCall(null);
+        }
+        if (phoneCallSeenRef.current && activeCallRef.current) {
+          phoneCallSeenRef.current = false;
+          phoneDialedRef.current = false;
+          stopCallAudio();
+          setActiveCall(null);
+        }
+      }
       if (snapshot.inboundCall) {
         const call = snapshot.inboundCall;
-        if (call.direction === 'incoming' && !activeCallRef.current && !incomingCallRef.current) {
-          const contact = findContactByPhone(contactsRef.current, call.phone);
-          setIncomingCall({
-            contactId: contact?.id,
-            name: contact?.name ?? call.phone,
-            phone: contact?.phone ?? call.phone,
-            avatarUrl: contact?.avatarUrl,
-            avatarColor: contact?.avatarColor ?? '#007AFF',
-            routeMode: 'server-routed',
-            callKind: 'audio',
-            expanded: false,
-          });
-        } else if (call.direction !== 'incoming' && incomingCallRef.current && !activeCallRef.current) {
-          setIncomingCall(null);
-        } else {
-          const missed = call.direction === 'missed';
-          showToast(`${missed ? 'Missed call' : 'Call'} · ${call.phone}`);
+        if (call.direction === 'missed') {
+          showToast(`Missed call · ${call.phone}`);
         }
       }
       if (snapshot.inbound) {
@@ -156,25 +268,19 @@ export default function App() {
       wasOnline = isOnline;
       showToast(isOnline ? 'Reconnected to Petros Call' : 'Server unreachable — retrying…');
       if (isOnline) return;
-      // Automatic transport fallback: drop to the phone's local WiFi/Bluetooth
-      // address when it has one and the cloud stays unreachable for a while.
-      const local = (deviceRef.current?.localUrls || [])[0];
-      if (!local) return;
-      let current = '';
-      try {
-        current = window.location.origin;
-      } catch {
-        current = '';
-      }
-      if (current === local) return;
-      const guardKey = `petros.fallback.${local}`;
+      // Automatic transport fallback: Web -> WiFi -> Bluetooth -> Web. A pinned
+      // transport wins; when it is already the one loaded, stay on it.
+      const state = transportRef.current;
+      const target = nextTransport(state.candidates, currentUrl, state.pin);
+      if (!target) return;
+      const guardKey = `petros.fallback.${target.url}`;
       let last = 0;
       try {
         last = Number(window.sessionStorage.getItem(guardKey) || '0');
       } catch {
         last = 0;
       }
-      if (Date.now() - last < 120000) return;
+      if (Date.now() - last < 60000) return;
       window.setTimeout(() => {
         if (cancelled || wasOnline) return;
         try {
@@ -182,7 +288,7 @@ export default function App() {
         } catch {
           /* ignore */
         }
-        window.location.href = `${local}/`;
+        window.location.href = switchUrl(target, state.cloudUrl, state.pin);
       }, 8000);
     };
 
@@ -283,6 +389,20 @@ export default function App() {
   const missedCount = displayCallLogs.filter((l) => l.direction === 'missed').length;
   const unreadMessagesCount = threads.reduce((acc, t) => acc + t.unreadCount, 0);
 
+  const switchTransport = (candidate: TransportCandidate) => {
+    if (candidate.url === currentUrl) return;
+    window.location.href = switchUrl(candidate, cloudUrl, transportPin);
+  };
+
+  const pinTransport = (kind: TransportKind | null) => {
+    setTransportPin(kind);
+    if (!kind) return;
+    const candidate = transportCandidates.find((item) => item.kind === kind);
+    if (candidate && candidate.url !== currentUrl) {
+      window.location.href = switchUrl(candidate, cloudUrl, kind);
+    }
+  };
+
   const startCall = ({
     contactId,
     name,
@@ -290,6 +410,7 @@ export default function App() {
     routeMode,
     callKind = 'audio',
     dialOnPhone = true,
+    fromPhone = false,
   }: {
     contactId?: string;
     name: string;
@@ -297,6 +418,7 @@ export default function App() {
     routeMode: RouteMode;
     callKind?: 'audio' | 'video';
     dialOnPhone?: boolean;
+    fromPhone?: boolean;
   }) => {
     const contact =
       contacts.find((c) => c.id === contactId) ?? findContactByPhone(contacts, phone);
@@ -307,6 +429,9 @@ export default function App() {
       api.dial(targetPhone, contact?.name ?? name).catch(() => undefined);
     }
 
+    phoneIncomingRef.current = false;
+    phoneCallSeenRef.current = fromPhone;
+    phoneDialedRef.current = dialOnPhone;
     setIncomingCall(null);
     setActiveCall({
       contactId: contact?.id ?? contactId,
@@ -340,8 +465,11 @@ export default function App() {
 
   const endActiveCall = (durationSec: number) => {
     if (!activeCall) return;
+    const onPhone = phoneDialedRef.current || phoneCallSeenRef.current;
+    phoneDialedRef.current = false;
+    phoneCallSeenRef.current = false;
     stopCallAudio();
-    api.callAction('end', activeCall.phone).catch(() => undefined);
+    if (onPhone) api.callAction('end', activeCall.phone).catch(() => undefined);
     const newLog: CallLogItem = {
       id: `call-${Date.now()}`,
       contactId: activeCall.contactId,
@@ -364,6 +492,7 @@ export default function App() {
       showToast('Sync contacts from the phone first');
       return;
     }
+    phoneIncomingRef.current = false;
     setIncomingCall({
       contactId: caller.id,
       name: caller.name,
@@ -378,7 +507,9 @@ export default function App() {
 
   const acceptIncomingCall = () => {
     if (!incomingCall) return;
-    if (device?.id) {
+    const fromPhone = phoneIncomingRef.current;
+    phoneIncomingRef.current = false;
+    if (fromPhone && device?.id) {
       api.callAction('answer', incomingCall.phone).catch(() => undefined);
     }
     startCall({
@@ -388,12 +519,15 @@ export default function App() {
       routeMode: incomingCall.routeMode,
       callKind: incomingCall.callKind,
       dialOnPhone: false,
+      fromPhone,
     });
   };
 
   const declineIncomingCall = () => {
     if (!incomingCall) return;
-    if (device?.id) {
+    const fromPhone = phoneIncomingRef.current;
+    phoneIncomingRef.current = false;
+    if (fromPhone && device?.id) {
       api.callAction('end', incomingCall.phone).catch(() => undefined);
     }
     const missedLog: CallLogItem = {
@@ -556,7 +690,12 @@ export default function App() {
       const snapshot = await api.state();
       setUnlockError(null);
       setUnlockHint(null);
-      setDevice({ id: snapshot.device?.id ?? pair.deviceId, name: snapshot.device?.name ?? pair.name });
+      setDevice({
+        id: snapshot.device?.id ?? pair.deviceId,
+        name: snapshot.device?.name ?? pair.name,
+        localUrls: snapshot.device?.localUrls || [],
+        bluetoothUrls: snapshot.device?.bluetoothUrls || [],
+      });
       setLocked(false);
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
@@ -626,6 +765,15 @@ export default function App() {
         paired={Boolean(device)}
         deviceName={device?.name}
         onOpenPairing={() => setPairingOpen(true)}
+        transportSlot={
+          <TransportChip
+            candidates={transportCandidates}
+            currentUrl={currentUrl}
+            pinned={transportPin}
+            onPin={pinTransport}
+            onSwitch={switchTransport}
+          />
+        }
       />
 
       {/* Main Workspace */}
@@ -642,6 +790,14 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5">
+            <TransportChip
+              candidates={transportCandidates}
+              currentUrl={currentUrl}
+              pinned={transportPin}
+              onPin={pinTransport}
+              onSwitch={switchTransport}
+            />
+
             <button
               type="button"
               onClick={() =>

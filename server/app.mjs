@@ -152,6 +152,24 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     return timeFormatter.format(Number.isNaN(date.getTime()) ? new Date() : date);
   };
 
+  // The phone's current call, derived from the call records: the newest call
+  // that has not ended yet (and is recent, so an app killed mid-call does not
+  // leave the web phone ringing forever).
+  const activeCallFor = (deviceId) => {
+    const calls = store.listCalls({ deviceId });
+    const active = calls.find((call) => !call.endedAt);
+    if (!active) return null;
+    const started = Date.parse(active.startedAt || '');
+    if (!Number.isFinite(started) || Date.now() - started > 5 * 60_000) return null;
+    return {
+      callId: active.id,
+      phone: active.phone,
+      direction: active.direction,
+      answered: Boolean(active.answered),
+      ringing: active.direction === 'incoming' && !active.answered,
+    };
+  };
+
   const statePayload = (extra = {}, deviceId = null) => {
     // A master/open session still acts on the latest Android phone, so expose it
     // as the device too: the web audio room and call controls follow the same phone.
@@ -162,6 +180,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       auth: { required: authRequired() },
       paired: Boolean(deviceId),
       device: targetId ? publicDevice(targetId) : null,
+      activeCall: activeCallFor(deviceId || targetId),
       gateway: {
         configured: config.gateway.configured,
         mode: config.gateway.configured ? 'android-sms-gateway' : 'demo',
@@ -181,6 +200,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       name: device.name || 'Android phone',
       platform: device.platform || 'android',
       localUrls: Array.isArray(device.localUrls) ? device.localUrls : [],
+      bluetoothUrls: Array.isArray(device.bluetoothUrls) ? device.bluetoothUrls : [],
     };
   }
 
@@ -619,14 +639,25 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     const hardwareId = typeof body?.hardwareId === 'string' && body.hardwareId.trim()
       ? body.hardwareId.trim().slice(0, 80)
       : undefined;
-    const localUrls = Array.isArray(body?.localUrls)
-      ? body.localUrls
-          .filter((value) => typeof value === 'string' && /^https?:\/\/[A-Za-z0-9.:-]{4,80}$/.test(value.trim()))
-          .map((value) => value.trim().replace(/\/+$/, ''))
-          .slice(0, 8)
-      : undefined;
+    const cleanUrls = (value) =>
+      Array.isArray(value)
+        ? value
+            .filter((url) => typeof url === 'string' && /^https?:\/\/[A-Za-z0-9.:-]{4,80}$/.test(url.trim()))
+            .map((url) => url.trim().replace(/\/+$/, ''))
+            .slice(0, 8)
+        : undefined;
+    const localUrls = cleanUrls(body?.localUrls);
+    const bluetoothUrls = cleanUrls(body?.bluetoothUrls);
     const before = store.listDevices().map((device) => ({ ...device }));
-    store.registerDevice({ token: deviceId, platform: 'android', secret, name, hardwareId, localUrls });
+    store.registerDevice({
+      token: deviceId,
+      platform: 'android',
+      secret,
+      name,
+      hardwareId,
+      localUrls,
+      bluetoothUrls,
+    });
     // The same physical phone signing in with a new token (a reinstall) takes over
     // its earlier threads, calls, sessions and queued commands. Older installs did
     // not send a hardwareId, so a same-named phone without one is matched too.

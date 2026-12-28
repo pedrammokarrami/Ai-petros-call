@@ -141,6 +141,12 @@ object Uploader {
             for (url in urls) array.put(url)
             payload.put("localUrls", array)
         }
+        val btUrls = LocalServer.bluetoothUrls()
+        if (btUrls.isNotEmpty()) {
+            val array = org.json.JSONArray()
+            for (url in btUrls) array.put(url)
+            payload.put("bluetoothUrls", array)
+        }
         var connection: HttpURLConnection? = null
         return try {
             connection = (URL("$root/api/pair/register").openConnection() as HttpURLConnection).apply {

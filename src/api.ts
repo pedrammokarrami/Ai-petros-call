@@ -9,7 +9,20 @@ export interface ServerSnapshot {
   calls?: ServerCallRecord[];
   contacts?: { id: string; name: string; phone: string }[];
   paired?: boolean;
-  device?: { id: string; name: string; platform: string; localUrls?: string[] } | null;
+  device?: {
+    id: string;
+    name: string;
+    platform: string;
+    localUrls?: string[];
+    bluetoothUrls?: string[];
+  } | null;
+  activeCall?: {
+    callId: string;
+    phone: string;
+    direction: string;
+    answered: boolean;
+    ringing: boolean;
+  } | null;
   inbound?: { threadId: string; name: string; text: string; messageId: string };
   inboundCall?: { callId: string; phone: string; direction: string };
   sendError?: string | null;

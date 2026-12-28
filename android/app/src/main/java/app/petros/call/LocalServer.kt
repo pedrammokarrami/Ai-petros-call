@@ -50,25 +50,37 @@ object LocalServer {
 
     fun localUrls(): List<String> {
         val out = mutableListOf<String>()
+        collectUrls(null).forEach { out.add("http://${it.second}") }
+        return out.distinct()
+    }
+
+    /** The phone's address on its Bluetooth tethering network (bnep0, 192.168.44.x). */
+    fun bluetoothUrls(): List<String> = localUrls().filter { LocalProtocol.isBluetoothUrl(it) }
+
+    private fun collectUrls(kind: String?): List<Pair<String, String>> {
+        val out = mutableListOf<Pair<String, String>>()
         try {
             for (iface in NetworkInterface.getNetworkInterfaces() ?: return emptyList()) {
                 if (!iface.isUp || iface.isLoopback) continue
+                val ifaceKind = LocalProtocol.classifyInterface(iface.name)
+                if (kind != null && ifaceKind != kind) continue
                 for (address in iface.inetAddresses) {
                     if (address is Inet4Address && !address.isLoopbackAddress && address.isSiteLocalAddress) {
-                        out.add("http://${address.hostAddress}:$PORT")
+                        out.add(ifaceKind to "${address.hostAddress}:$PORT")
                     }
                 }
             }
         } catch (_: Exception) {
             /* no interfaces */
         }
-        return out.distinct()
+        return out
     }
 
     fun start(ctx: Context) {
         if (running) return
         running = true
         val app = ctx.applicationContext
+        appContext = app
         acceptThread = Thread({
             try {
                 val socket = ServerSocket()
@@ -118,13 +130,15 @@ object LocalServer {
                 if (colon > 0) headers[line.substring(0, colon).trim().lowercase(Locale.US)] = line.substring(colon + 1).trim()
             }
             val path = rawPath.substringBefore('?')
-            if (path == "/api/audio" && headers["upgrade"]?.equals("websocket", true) == true) {
-                attachAudioSocket(socket, input, output, headers["sec-websocket-key"] ?: "")
-                return
-            }
-            if (path == "/api/events") {
-                streamEvents(ctx, socket, output)
-                return
+            when (LocalProtocol.routeFor(method, path)) {
+                "audio" -> if (headers["upgrade"]?.equals("websocket", true) == true) {
+                    attachAudioSocket(socket, input, output, headers["sec-websocket-key"] ?: "")
+                    return
+                }
+                "events" -> {
+                    streamEvents(ctx, socket, output)
+                    return
+                }
             }
             val contentLength = headers["content-length"]?.toIntOrNull() ?: 0
             val body = if (method == "POST" || method == "PUT") readBody(input, contentLength) else ""
@@ -135,10 +149,10 @@ object LocalServer {
     }
 
     private fun route(ctx: Context, method: String, path: String, body: String, output: OutputStream, socket: Socket) {
-        when {
-            path == "/api/health" -> respondJson(output, 200, JSONObject().put("status", "ok").put("service", "petros-call").put("local", true))
-            path == "/api/state" -> respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
-            path == "/api/send" && method == "POST" -> {
+        when (LocalProtocol.routeFor(method, path)) {
+            "health" -> respondJson(output, 200, JSONObject().put("status", "ok").put("service", "petros-call").put("local", true))
+            "state" -> respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            "send" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val threadId = json?.optString("threadId").orEmpty()
                 val text = json?.optString("text").orEmpty()
@@ -146,35 +160,35 @@ object LocalServer {
                 if (phone.isNotEmpty() && text.isNotEmpty()) sendSms(ctx, phone, text)
                 respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
             }
-            path == "/api/call" && method == "POST" -> {
+            "call" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val phone = json?.optString("phone").orEmpty()
                 dial(ctx, phone)
                 respondJson(output, 200, JSONObject().put("ok", true).put("queued", true))
             }
-            path == "/api/call/action" && method == "POST" -> {
+            "callAction" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val action = json?.optString("action").orEmpty()
                 callAction(ctx, action)
                 respondJson(output, 200, JSONObject().put("ok", true))
             }
-            path == "/api/threads" && method == "POST" -> {
+            "thread" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val phone = json?.optString("phone").orEmpty()
                 val name = json?.optString("name").orEmpty()
                 if (phone.isNotEmpty() && name.isNotEmpty()) rememberThread(ctx, phone, name)
                 respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
             }
-            path.startsWith("/api/threads/") && (method == "POST" || method == "DELETE") -> {
+            "threadId" -> {
                 val id = Uri.decode(path.removePrefix("/api/threads/").substringBefore("/"))
                 if (method == "DELETE") forgetThread(ctx, id.removePrefix("local-"))
                 respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
             }
-            path.startsWith("/api/calls/") && method == "DELETE" ->
-                respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
-            path == "/api/pair/logout" -> respondJson(output, 200, JSONObject().put("ok", true))
-            path.startsWith("/api/") -> respondJson(output, 404, JSONObject().put("ok", false).put("error", "unknown endpoint"))
-            method == "GET" || method == "HEAD" -> serveAsset(ctx, path, output, method == "HEAD")
+            "deleteCall" -> respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            "audio" -> respondText(output, 400, "text/plain; charset=utf-8", "WebSocket upgrade required")
+            "logout" -> respondJson(output, 200, JSONObject().put("ok", true))
+            "unknownApi" -> respondJson(output, 404, JSONObject().put("ok", false).put("error", "unknown endpoint"))
+            "asset" -> serveAsset(ctx, path, output, method == "HEAD")
             else -> respondText(output, 405, "text/plain; charset=utf-8", "Method not allowed")
         }
     }
@@ -292,10 +306,10 @@ object LocalServer {
         audioClients.add(socket)
         AudioBridge.localSink = { bytes ->
             for (client in audioClients) {
-                runCatching { client.getOutputStream().write(wsFrame(0x2, bytes)) }
+                runCatching { client.getOutputStream().write(LocalProtocol.wsFrame(0x2, bytes)) }
             }
         }
-        runCatching { output.write(wsFrame(0x1, "{\"type\":\"ready\",\"role\":\"phone\",\"peers\":[]}".toByteArray())) }
+        runCatching { output.write(LocalProtocol.wsFrame(0x1, "{\"type\":\"ready\",\"role\":\"web\",\"peers\":[\"phone\"]}".toByteArray())) }
         try {
             while (running && !socket.isClosed) {
                 val b0 = input.read()
@@ -323,7 +337,7 @@ object LocalServer {
                 when (opcode) {
                     0x2 -> AudioBridge.playLocal(payload)
                     0x8 -> break
-                    0x9 -> runCatching { output.write(wsFrame(0xA, payload)) }
+                    0x9 -> runCatching { output.write(LocalProtocol.wsFrame(0xA, payload)) }
                     else -> {}
                 }
             }
@@ -335,30 +349,7 @@ object LocalServer {
         }
     }
 
-    private fun wsFrame(opcode: Int, payload: ByteArray): ByteArray {
-        val out = ByteArrayOutputStream()
-        out.write(0x80 or opcode)
-        when {
-            payload.size < 126 -> out.write(payload.size)
-            payload.size < 65536 -> {
-                out.write(126)
-                out.write((payload.size shr 8) and 0xFF)
-                out.write(payload.size and 0xFF)
-            }
-            else -> {
-                out.write(127)
-                var len = payload.size.toLong()
-                val bytes = ByteArray(8)
-                for (i in 7 downTo 0) {
-                    bytes[i] = (len and 0xFF).toByte()
-                    len = len shr 8
-                }
-                out.write(bytes)
-            }
-        }
-        out.write(payload)
-        return out.toByteArray()
-    }
+    private fun wsFrame(opcode: Int, payload: ByteArray): ByteArray = LocalProtocol.wsFrame(opcode, payload)
 
     // ---- Local actions --------------------------------------------------------
 
@@ -598,20 +589,55 @@ object LocalServer {
 
         val urls = JSONArray()
         for (url in localUrls()) urls.put(url)
+        val btUrls = JSONArray()
+        for (url in bluetoothUrls()) btUrls.put(url)
 
+        val activeCallJson = activeCall()
         val now = System.currentTimeMillis()
-        return JSONObject()
+        val state = JSONObject()
             .put("ok", true)
             .put("demo", false)
             .put("auth", JSONObject().put("required", false))
             .put("paired", false)
-            .put("device", JSONObject().put("id", "local-phone").put("name", Prefs.deviceName(ctx)).put("platform", "android").put("localUrls", urls))
+            .put(
+                "device",
+                JSONObject()
+                    .put("id", "local-phone")
+                    .put("name", Prefs.deviceName(ctx))
+                    .put("platform", "android")
+                    .put("localUrls", urls)
+                    .put("bluetoothUrls", btUrls),
+            )
             .put("gateway", JSONObject().put("configured", true).put("mode", "local"))
             .put("threads", threads)
             .put("calls", calls)
             .put("contacts", contactsJson)
             .put("time", clock(now))
             .put("serverTime", iso(now))
-            .toString()
+        if (activeCallJson != null) state.put("activeCall", activeCallJson)
+        return state.toString()
     }
+
+    /** The call in progress on the phone's SIM, so the web phone rings and closes its overlay. */
+    private fun activeCall(): JSONObject? {
+        val app = appContext ?: return null
+        val callId = Prefs.activeCallId(app) ?: return null
+        val direction = Prefs.activeCallDirection(app)
+        val answered = Prefs.activeCallAnswered(app)
+        val started = Prefs.activeCallStartedAt(app)
+        val startedMs = runCatching {
+            val format = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.US)
+            format.timeZone = TimeZone.getTimeZone("UTC")
+            format.parse(started)?.time ?: 0L
+        }.getOrDefault(0L)
+        if (startedMs > 0L && System.currentTimeMillis() - startedMs > 5 * 60_000L) return null
+        return JSONObject()
+            .put("callId", callId)
+            .put("phone", Prefs.activeCallNumber(app))
+            .put("direction", direction)
+            .put("answered", answered)
+            .put("ringing", direction == "incoming" && !answered)
+    }
+
+    @Volatile private var appContext: Context? = null
 }

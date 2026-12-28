@@ -61,6 +61,14 @@ try {
   await page.goto(base, { waitUntil: 'networkidle' });
   await page.getByText('Relay').first().waitFor({ timeout: 15000 });
 
+  // The connection transport chip is visible and opens its menu.
+  const transportChip = page.locator('button[aria-label^="Connection transport:"]:visible').first();
+  await transportChip.waitFor({ timeout: 10000 });
+  await transportChip.click();
+  const transportMenu = page.getByRole('dialog', { name: 'Connection transport' });
+  await transportMenu.waitFor({ timeout: 10000 });
+  await transportMenu.getByRole('button', { name: 'Close connection menu' }).click();
+
   // The web app is installable as a home-screen app without any developer account.
   const manifestRes = await fetch(`${base}/manifest.webmanifest`);
   assert.equal(manifestRes.status, 200);
@@ -153,7 +161,13 @@ try {
   const registered = await fetch(`${lockedBase}/api/pair/register`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ deviceId, secret: deviceSecret, name: 'Smoke phone' }),
+    body: JSON.stringify({
+      deviceId,
+      secret: deviceSecret,
+      name: 'Smoke phone',
+      localUrls: ['http://192.168.1.20:8090', 'http://192.168.44.1:8090'],
+      bluetoothUrls: ['http://192.168.44.1:8090'],
+    }),
   });
   assert.equal(registered.status, 200);
 
@@ -183,6 +197,15 @@ try {
   await lockedPage.getByRole('button', { name: /Messages/ }).first().click();
   await lockedPage.getByText('Paired message from the phone').first().waitFor({ timeout: 10000 });
   await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-unlocked.png') });
+
+  // The transport menu lists the phone's WiFi and Bluetooth local addresses.
+  await lockedPage.locator('button[aria-label^="Connection transport:"]:visible').first().click();
+  const lockedTransportMenu = lockedPage.getByRole('dialog', { name: 'Connection transport' });
+  await lockedTransportMenu.waitFor({ timeout: 10000 });
+  await lockedTransportMenu.getByText('Bluetooth').first().waitFor({ timeout: 10000 });
+  await lockedTransportMenu.getByText('192.168.1.20:8090').first().waitFor({ timeout: 10000 });
+  await lockedPage.screenshot({ path: path.join(shotsDir, 'phone-transport-menu.png') });
+  await lockedTransportMenu.getByRole('button', { name: 'Close connection menu' }).click();
 
   // The pairing sheet offers unpair and pair again, and unpairing returns to the lock screen.
   const sessionToken = await lockedPage.evaluate(() => window.localStorage.getItem('petros.token'));

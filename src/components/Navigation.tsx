@@ -14,6 +14,7 @@ import {
   Download,
   Link2,
 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { AppTab, RouteMode } from '../types';
 
 interface NavigationProps {
@@ -30,6 +31,8 @@ interface NavigationProps {
   paired?: boolean;
   deviceName?: string;
   onOpenPairing?: () => void;
+  /** Transport chip (Web / WiFi / Bluetooth) rendered in the sidebar. */
+  transportSlot?: ReactNode;
 }
 
 export function DesktopSidebar({
@@ -45,6 +48,7 @@ export function DesktopSidebar({
   paired,
   deviceName,
   onOpenPairing,
+  transportSlot,
 }: NavigationProps) {
   const navItems: Array<{
     id: AppTab;
@@ -135,6 +139,7 @@ export function DesktopSidebar({
 
         {/* Bottom Floating Glass Controls */}
         <div className="p-3 space-y-2.5 border-t border-black/[0.05] dark:border-white/[0.08]">
+          {transportSlot && <div className="flex justify-center">{transportSlot}</div>}
           <button
             type="button"
             onClick={onToggleGlobalRouteMode}

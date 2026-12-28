@@ -93,6 +93,19 @@ jobs:
           PETROS_VERSION_CODE: ${{ github.run_number }}
         run: gradle -p android assembleDebug --no-daemon --stacktrace
 
+      - name: Unit test the local server contract
+        run: |
+          set -euo pipefail
+          gradle -p android testDebugUnitTest --no-daemon --stacktrace
+          REPORT=android/app/build/test-results/testDebugUnitTest
+          ls -l "$REPORT"
+          if grep -Eq 'failures="[1-9]|errors="[1-9]' "$REPORT"/*.xml; then
+            cat "$REPORT"/*.xml
+            exit 1
+          fi
+          grep -Eq 'tests="[1-9]' "$REPORT"/*.xml
+          echo "local protocol tests PASS"
+
       - name: Report the APK signature
         run: |
           set -euo pipefail

@@ -1097,6 +1097,73 @@ test('call actions and local transport URLs reach the paired phone', async () =>
   }
 });
 
+test('the Bluetooth transport address is published and the ringing call is visible in state', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = 'b'.repeat(32);
+  const deviceId = 'android-bt1';
+  const signDevice = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'content-type': 'application/json', 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        deviceId,
+        secret,
+        name: 'Bluetooth phone',
+        localUrls: ['http://192.168.1.20:8090', 'http://192.168.44.1:8090'],
+        bluetoothUrls: ['http://192.168.44.1:8090'],
+      }),
+    });
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const auth = { authorization: `Bearer ${pair.token}` };
+    const state = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.deepEqual(state.device.bluetoothUrls, ['http://192.168.44.1:8090']);
+    assert.equal(state.activeCall ?? null, null, 'no call is ringing yet');
+
+    const signAndPost = async (event, payload) => {
+      const body = JSON.stringify({ event, deviceId, payload });
+      const res = await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(body), body });
+      assert.equal(res.status, 200);
+      return res.json();
+    };
+
+    const ringing = await signAndPost('call:incoming', {
+      callId: 'call-bt-ring',
+      number: '+15551230000',
+      startedAt: new Date().toISOString(),
+      direction: 'incoming',
+    });
+    assert.equal(ringing.ok, true);
+    const duringRing = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(duringRing.activeCall.ringing, true);
+    assert.equal(duringRing.activeCall.phone, '+15551230000');
+
+    await signAndPost('call:ended', {
+      callId: 'call-bt-ring',
+      number: '+15551230000',
+      answered: true,
+      durationSec: 4,
+      direction: 'incoming',
+    });
+    const afterEnd = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(afterEnd.activeCall ?? null, null, 'the ended call is no longer active');
+    const call = afterEnd.calls.find((item) => item.id === 'call-bt-ring');
+    assert.equal(call.durationSec, 4);
+  } finally {
+    await s.stop();
+  }
+});
+
 test('sending a message stores it and produces the demo reply', async () => {
   const s = await startServer();
   try {
