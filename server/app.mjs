@@ -189,6 +189,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       threads: store.listThreads({ deviceId }).map(({ seeded, ...thread }) => thread),
       calls: store.listCalls({ deviceId }),
       contacts: store.listContacts({ deviceId }),
+      audioChecks: store.listAudioChecks({ deviceId }),
       ...extra,
     };
   };
@@ -200,8 +201,10 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       id: device.token,
       name: device.name || 'Android phone',
       platform: device.platform || 'android',
+      model: device.model || null,
       localUrls: Array.isArray(device.localUrls) ? device.localUrls : [],
       bluetoothUrls: Array.isArray(device.bluetoothUrls) ? device.bluetoothUrls : [],
+      sims: Array.isArray(device.sims) ? device.sims : [],
     };
   }
 
@@ -395,6 +398,25 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       broadcastState();
       logger.log(`import: contacts:import stored ${imported} for ${scopeDevice || 'unknown'}`);
       return sendJson(res, 200, { ok: true, imported });
+    }
+
+    // Result of the phone's call-audio self-test (tone played and recorded back).
+    if (body.event === 'callaudio:report') {
+      const payload = body.payload && typeof body.payload === 'object' ? body.payload : {};
+      const result = ['pass', 'weak', 'fail'].includes(payload.result) ? payload.result : '';
+      if (!result) return sendJson(res, 400, { ok: false, error: 'result must be pass, weak or fail' });
+      const device = scopeDevice ? store.getDevice(scopeDevice) : null;
+      const entry = store.recordAudioCheck({
+        deviceId: scopeDevice,
+        model: String(payload.model || device?.model || 'Android phone').trim().slice(0, 60),
+        android: String(payload.android || '').trim().slice(0, 40),
+        result,
+        rms: payload.rms,
+        at: new Date().toISOString(),
+      });
+      broadcastState();
+      logger.log(`callaudio: ${entry.model} (${entry.android || 'unknown'}) -> ${entry.result}`);
+      return sendJson(res, 200, { ok: true, result: entry.result });
     }
 
     // History uploaded once by the phone after pairing: existing SMS and call log.
@@ -649,6 +671,19 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         : undefined;
     const localUrls = cleanUrls(body?.localUrls);
     const bluetoothUrls = cleanUrls(body?.bluetoothUrls);
+    const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim().slice(0, 60) : undefined;
+    const sims = Array.isArray(body?.sims)
+      ? body.sims
+          .filter((sim) => sim && (typeof sim.id === 'string' || typeof sim.id === 'number'))
+          .map((sim) => ({
+            id: String(sim.id).trim().slice(0, 32),
+            slot: Number.isFinite(Number(sim.slot)) ? Number(sim.slot) : 0,
+            name: String(sim.name ?? '').trim().slice(0, 60),
+            number: String(sim.number ?? '').trim().slice(0, 40),
+          }))
+          .filter((sim) => sim.id)
+          .slice(0, 4)
+      : undefined;
     const before = store.listDevices().map((device) => ({ ...device }));
     store.registerDevice({
       token: deviceId,
@@ -658,6 +693,8 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       hardwareId,
       localUrls,
       bluetoothUrls,
+      sims,
+      model,
     });
     // The same physical phone signing in with a new token (a reinstall) takes over
     // its earlier threads, calls, sessions and queued commands. Older installs did
@@ -715,6 +752,10 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     }
     const text = String(body.text ?? '').trim();
     if (!text && !body.attachment) return sendJson(res, 400, { ok: false, error: 'empty message' });
+    // A conversation remembers its SIM so every text from it uses the chosen line.
+    const requestedSim = typeof body.sim === 'string' ? body.sim.trim().slice(0, 32) : '';
+    if (requestedSim) store.setThreadSim(thread.id, requestedSim);
+    const sim = requestedSim || thread.sim || '';
 
     const routeStatus = thread.routeMode === 'server-routed' ? 'Server-Routed' : 'Delivered';
     const appended = store.appendMessage(thread.id, {
@@ -749,6 +790,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           text,
           threadId: thread.id,
           messageId,
+          ...(sim ? { sim } : {}),
         });
         routedToPhone = true;
         logger.log(`send: queued SMS to ${thread.phone} on ${device.token}`);
@@ -927,8 +969,17 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           if (!phone) return sendJson(res, 400, { ok: false, error: 'phone is required' });
           const device = androidDeviceFor(scope);
           if (!device) return sendJson(res, 200, { ok: true, queued: false });
+          const requestedSim = typeof body?.sim === 'string' ? body.sim.trim().slice(0, 32) : '';
+          const thread = store.findThreadByPhone(phone, scope);
+          const sim = requestedSim || thread?.sim || '';
           const callId = `call-web-${crypto.randomUUID().slice(0, 8)}`;
-          const command = store.enqueueCommand({ deviceId: device.token, kind: 'call', phone, callId });
+          const command = store.enqueueCommand({
+            deviceId: device.token,
+            kind: 'call',
+            phone,
+            callId,
+            ...(sim ? { sim } : {}),
+          });
           logger.log(`call: queued ${phone} on ${device.token} (${command.id})`);
           return sendJson(res, 200, { ok: true, queued: true, commandId: command.id, callId });
         }
@@ -961,12 +1012,19 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           broadcastState();
           return sendJson(res, 200, statePayload({ threadId: thread.id }, scope));
         }
-        const threadMatch = pathname.match(/^\/api\/threads\/([^/]+)(?:\/(read|pin))?$/);
+        const threadMatch = pathname.match(/^\/api\/threads\/([^/]+)(?:\/(read|pin|sim))?$/);
         if (threadMatch) {
           const id = decodeURIComponent(threadMatch[1]);
           const action = threadMatch[2];
           const thread = store.getThread(id);
           if (!ownsThread(thread)) return sendJson(res, 404, { ok: false, error: 'unknown thread' });
+          if (req.method === 'POST' && action === 'sim') {
+            const body = await readJson(req);
+            const sim = typeof body?.sim === 'string' ? body.sim.trim().slice(0, 32) : '';
+            store.setThreadSim(id, sim);
+            broadcastState();
+            return sendJson(res, 200, statePayload({}, scope));
+          }
           if (req.method === 'POST' && action === 'read') {
             store.markRead(id);
             broadcastState();

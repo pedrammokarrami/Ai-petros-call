@@ -1,22 +1,45 @@
-import { LogOut, RefreshCw, Smartphone } from 'lucide-react';
+import { LogOut, RefreshCw, Smartphone, Volume2, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
+import type { AudioCheck, DeviceSim } from '../api';
 
 interface PairingSheetProps {
   deviceName?: string | null;
   deviceId?: string | null;
+  deviceModel?: string | null;
   localUrls?: string[];
+  sims?: DeviceSim[];
+  audioChecks?: AudioCheck[];
   onPairAgain: () => void;
   onUnpair: () => void;
   onClose: () => void;
 }
 
+function simTitle(sim: DeviceSim): string {
+  const slot = typeof sim.slot === 'number' ? `SIM ${sim.slot + 1}` : `SIM ${sim.id}`;
+  return sim.name ? `${slot} · ${sim.name}` : slot;
+}
+
+function resultLabel(result: string): string {
+  if (result === 'pass') return 'Call audio works';
+  if (result === 'weak') return 'Call audio is quiet';
+  return 'Call audio failed';
+}
+
 export function PairingSheet({
   deviceName,
   deviceId,
+  deviceModel,
   localUrls = [],
+  sims = [],
+  audioChecks = [],
   onPairAgain,
   onUnpair,
   onClose,
 }: PairingSheetProps) {
+  const currentModel = deviceModel || null;
+  const currentCheck = currentModel
+    ? audioChecks.find((check) => check.model === currentModel)
+    : audioChecks[0];
+
   return (
     <div
       role="dialog"
@@ -27,7 +50,7 @@ export function PairingSheet({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="liquid-glass w-full max-w-sm rounded-[32px] overflow-hidden"
+        className="liquid-glass w-full max-w-sm max-h-[88vh] overflow-y-auto ios-scroll rounded-[32px]"
       >
         <div className="px-5 py-4 border-b border-black/[0.06] dark:border-white/[0.1] flex items-center justify-between">
           <h2 className="font-display text-lg font-bold text-[#1C1C1E] dark:text-[#F2F2F7]">
@@ -54,6 +77,11 @@ export function PairingSheet({
               <div className="text-[12px] text-[#636366] dark:text-[#AEAEB2] truncate">
                 {deviceId ? `Linked to ${deviceId}` : 'This browser is paired with a phone'}
               </div>
+              {deviceModel && (
+                <div className="text-[11px] text-[#636366] dark:text-[#AEAEB2] truncate">
+                  {deviceModel}
+                </div>
+              )}
             </div>
           </div>
 
@@ -80,24 +108,27 @@ export function PairingSheet({
             in the Android app.
           </p>
 
-          {localUrls.length > 0 && (
-            <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2">
+          {sims.length > 0 && (
+            <div
+              data-testid="paired-sims"
+              className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-1.5"
+            >
               <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">
-                Phone local address (WiFi / Bluetooth)
+                SIM cards on the phone
               </div>
-              {localUrls.map((url) => (
-                <a
-                  key={url}
-                  href={`${url}/`}
-                  className="w-full min-h-[42px] rounded-full liquid-glass-orb text-[13px] font-semibold text-[#007AFF] dark:text-[#0A84FF] flex items-center justify-center gap-2 active:scale-[0.98] transition-all"
+              {sims.map((sim) => (
+                <div
+                  key={sim.id}
+                  className="w-full min-h-[38px] rounded-full liquid-glass-orb text-[12.5px] font-semibold text-[#1C1C1E] dark:text-[#F2F2F7] flex items-center justify-between px-4 gap-2"
                 >
-                  Open {url.replace(/^https?:\/\//, '')}
-                </a>
+                  <span className="truncate">{simTitle(sim)}</span>
+                  {sim.number && (
+                    <span className="text-[#636366] dark:text-[#AEAEB2] tabular-nums shrink-0">
+                      {sim.number}
+                    </span>
+                  )}
+                </div>
               ))}
-              <p className="text-[11px] text-[#636366] dark:text-[#AEAEB2] text-center leading-snug">
-                Works without internet on the same WiFi, or over the phone&apos;s Bluetooth
-                tethering network.
-              </p>
             </div>
           )}
 
@@ -121,6 +152,77 @@ export function PairingSheet({
               </p>
             </div>
           )}
+
+          <div
+            data-testid="call-audio-check"
+            className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2"
+          >
+            <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">
+              Call audio check
+            </div>
+            {currentCheck ? (
+              <div
+                className={`w-full rounded-2xl px-4 py-2.5 text-[12.5px] font-semibold flex items-center gap-2 ${
+                  currentCheck.result === 'pass'
+                    ? 'bg-[#34C759]/12 text-[#248A3D] dark:text-[#30D158]'
+                    : currentCheck.result === 'weak'
+                      ? 'bg-[#FF9500]/12 text-[#C93400] dark:text-[#FF9F0A]'
+                      : 'bg-[#FF3B30]/12 text-[#D70015] dark:text-[#FF453A]'
+                }`}
+              >
+                {currentCheck.result === 'pass' ? (
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : currentCheck.result === 'weak' ? (
+                  <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                ) : (
+                  <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
+                )}
+                <span className="min-w-0">
+                  <span className="block truncate">
+                    {currentCheck.model}: {resultLabel(currentCheck.result)}
+                  </span>
+                  <span className="block text-[11px] font-normal opacity-80">
+                    {currentCheck.android ? `Android ${currentCheck.android} · ` : ''}
+                    level {currentCheck.rms}
+                  </span>
+                </span>
+              </div>
+            ) : (
+              <p className="text-[12px] text-[#636366] dark:text-[#AEAEB2] text-center leading-snug flex items-center justify-center gap-1.5">
+                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Not tested yet. Run the audio check in the Android app.
+              </p>
+            )}
+            {audioChecks.length > 0 && (
+              <div className="space-y-1">
+                <div className="text-[11px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">
+                  Tested phones
+                </div>
+                {audioChecks.slice(0, 6).map((check) => (
+                  <div
+                    key={check.id}
+                    className="flex items-center justify-between gap-2 px-2 py-1 text-[11.5px] text-[#636366] dark:text-[#AEAEB2]"
+                  >
+                    <span className="truncate">
+                      {check.model}
+                      {check.android ? ` · Android ${check.android}` : ''}
+                    </span>
+                    <span
+                      className={`shrink-0 font-semibold ${
+                        check.result === 'pass'
+                          ? 'text-[#248A3D] dark:text-[#30D158]'
+                          : check.result === 'weak'
+                            ? 'text-[#C93400] dark:text-[#FF9F0A]'
+                            : 'text-[#D70015] dark:text-[#FF453A]'
+                      }`}
+                    >
+                      {check.result === 'pass' ? 'passed' : check.result === 'weak' ? 'quiet' : 'failed'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           <div className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2">
             <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">

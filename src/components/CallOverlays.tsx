@@ -237,6 +237,7 @@ export function IncomingCallOverlay({
 interface ActiveCallOverlayProps {
   call: ActiveCallState;
   contacts: Contact[];
+  lineLabel?: string;
   onEndCall: (durationSec: number) => void;
   onUpdateCall: (patch: Partial<ActiveCallState>) => void;
   onAddParticipantToast: (name: string) => void;
@@ -252,6 +253,7 @@ const AUDIO_ROUTES: AudioRouteOption[] = [
 export function ActiveCallOverlay({
   call,
   contacts,
+  lineLabel,
   onEndCall,
   onUpdateCall,
   onAddParticipantToast,
@@ -352,6 +354,12 @@ export function ActiveCallOverlay({
           </span>
           <span aria-hidden="true">·</span>
           <span>{call.audioRoute}</span>
+          {lineLabel && (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{lineLabel}</span>
+            </>
+          )}
         </div>
 
         <Avatar

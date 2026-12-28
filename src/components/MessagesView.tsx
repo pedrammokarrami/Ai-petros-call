@@ -19,6 +19,7 @@ import {
   AlertCircle,
 } from 'lucide-react';
 import type { Contact, MessageAttachment, MessageThread, RouteMode } from '../types';
+import type { DeviceSim } from '../api';
 import { sortAndFilterThreads } from '../utils/phoneLogic';
 import { Avatar } from './Avatar';
 
@@ -31,6 +32,7 @@ interface MessagesViewProps {
     threadId: string,
     text: string,
     attachment?: MessageAttachment,
+    sim?: string,
   ) => void;
   onTogglePin: (threadId: string) => void;
   onDeleteThread: (threadId: string) => void;
@@ -41,7 +43,10 @@ interface MessagesViewProps {
     phone: string;
     routeMode: RouteMode;
     callKind?: 'audio' | 'video';
+    sim?: string;
   }) => void;
+  sims?: DeviceSim[];
+  onSelectSim?: (threadId: string, sim: string) => void;
   typingThreadIds: Record<string, boolean>;
   newMessageToken?: number;
 }
@@ -56,6 +61,8 @@ export function MessagesView({
   onDeleteThread,
   onStartNewThread,
   onCall,
+  sims = [],
+  onSelectSim,
   typingThreadIds,
   newMessageToken,
 }: MessagesViewProps) {
@@ -86,6 +93,15 @@ export function MessagesView({
   const activeContact = activeThread ? findContact(activeThread) : undefined;
   const isTyping = activeThread ? Boolean(typingThreadIds[activeThread.id]) : false;
 
+  const simLabel = (id?: string) => {
+    const sim = sims.find((item) => item.id === id);
+    if (!sim) return null;
+    const slot = typeof sim.slot === 'number' ? `SIM ${sim.slot + 1}` : `SIM ${sim.id}`;
+    return sim.name ? `${slot} · ${sim.name}` : slot;
+  };
+  const activeSim = activeThread ? activeThread.sim || sims[0]?.id : undefined;
+  const activeSimLabel = simLabel(activeSim);
+
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [activeThread?.id, activeThread?.messages.length, isTyping]);
@@ -99,7 +115,7 @@ export function MessagesView({
     e.preventDefault();
     if (!activeThread) return;
     if (!draft.trim() && !pendingAttachment) return;
-    onSendMessage(activeThread.id, draft.trim(), pendingAttachment);
+    onSendMessage(activeThread.id, draft.trim(), pendingAttachment, activeSim);
     setDraft('');
     setPendingAttachment(undefined);
     setShowAttachmentBar(false);
@@ -350,6 +366,7 @@ export function MessagesView({
                       {activeThread.routeMode === 'server-routed'
                         ? 'Server-Routed · Encrypted'
                         : 'Carrier SMS'}
+                      {activeSimLabel ? ` · ${activeSimLabel}` : ''}
                     </p>
                   </div>
                 </div>
@@ -366,6 +383,7 @@ export function MessagesView({
                       phone: activeThread.phone,
                       routeMode: activeThread.routeMode,
                       callKind: 'audio',
+                      sim: activeSim,
                     })
                   }
                   aria-label={`Audio call ${activeThread.name}`}
@@ -382,6 +400,7 @@ export function MessagesView({
                       phone: activeThread.phone,
                       routeMode: 'server-routed',
                       callKind: 'video',
+                      sim: activeSim,
                     })
                   }
                   aria-label={`Video call ${activeThread.name}`}
@@ -575,6 +594,26 @@ export function MessagesView({
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
+                </div>
+              )}
+
+              {sims.length > 1 && activeThread && (
+                <div className="pointer-events-auto flex justify-end">
+                  <label className="liquid-glass inline-flex items-center gap-2 px-3.5 h-10 rounded-full text-[12.5px] font-semibold text-[#1C1C1E] dark:text-[#F2F2F7]">
+                    <span className="text-[#636366] dark:text-[#AEAEB2]">Line</span>
+                    <select
+                      aria-label="SIM for this conversation"
+                      value={activeSim || ''}
+                      onChange={(e) => onSelectSim?.(activeThread.id, e.target.value)}
+                      className="bg-transparent text-[#007AFF] dark:text-[#0A84FF] font-semibold focus:outline-none"
+                    >
+                      {sims.map((sim) => (
+                        <option key={sim.id} value={sim.id}>
+                          {simLabel(sim.id) || `SIM ${sim.id}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
                 </div>
               )}
 

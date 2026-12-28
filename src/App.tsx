@@ -11,7 +11,15 @@ import type {
   RouteMode,
   ServerCallRecord,
 } from './types';
-import { api, ApiError, getToken, setToken, type ServerSnapshot } from './api';
+import {
+  api,
+  ApiError,
+  getToken,
+  setToken,
+  type AudioCheck,
+  type DeviceSim,
+  type ServerSnapshot,
+} from './api';
 import { findContactByPhone } from './utils/phoneLogic';
 import { CallAudio } from './utils/callAudio';
 import {
@@ -67,9 +75,12 @@ export default function App() {
   const [device, setDevice] = useState<{
     id: string;
     name: string;
+    model?: string | null;
     localUrls?: string[];
     bluetoothUrls?: string[];
+    sims?: DeviceSim[];
   } | null>(null);
+  const [audioChecks, setAudioChecks] = useState<AudioCheck[]>([]);
   const [pairingOpen, setPairingOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -197,12 +208,15 @@ export default function App() {
       setDemoMode(Boolean(snapshot.demo));
       setServerCalls(Array.isArray(snapshot.calls) ? snapshot.calls : []);
       setContacts(contactsFromServer(snapshot.contacts));
+      setAudioChecks(Array.isArray(snapshot.audioChecks) ? snapshot.audioChecks : []);
       if (snapshot.device) {
         setDevice({
           id: snapshot.device.id,
           name: snapshot.device.name,
+          model: snapshot.device.model ?? null,
           localUrls: snapshot.device.localUrls || [],
           bluetoothUrls: snapshot.device.bluetoothUrls || [],
+          sims: snapshot.device.sims || [],
         });
       }
       setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
@@ -388,6 +402,14 @@ export default function App() {
 
   const missedCount = displayCallLogs.filter((l) => l.direction === 'missed').length;
   const unreadMessagesCount = threads.reduce((acc, t) => acc + t.unreadCount, 0);
+  const activeSim = activeCall?.sim
+    ? (device?.sims || []).find((sim) => sim.id === activeCall.sim)
+    : undefined;
+  const activeCallLineLabel = activeSim
+    ? `${typeof activeSim.slot === 'number' ? `SIM ${activeSim.slot + 1}` : `SIM ${activeSim.id}`}${
+        activeSim.name ? ` · ${activeSim.name}` : ''
+      }`
+    : '';
 
   const switchTransport = (candidate: TransportCandidate) => {
     if (candidate.url === currentUrl) return;
@@ -411,6 +433,7 @@ export default function App() {
     callKind = 'audio',
     dialOnPhone = true,
     fromPhone = false,
+    sim,
   }: {
     contactId?: string;
     name: string;
@@ -419,14 +442,16 @@ export default function App() {
     callKind?: 'audio' | 'video';
     dialOnPhone?: boolean;
     fromPhone?: boolean;
+    sim?: string;
   }) => {
     const contact =
       contacts.find((c) => c.id === contactId) ?? findContactByPhone(contacts, phone);
     const targetPhone = contact?.phone ?? phone;
+    const chosenSim = sim || threads.find((t) => t.phone === targetPhone)?.sim;
 
     // The paired Android phone with the SIM places the real call (not when answering one).
     if (dialOnPhone && targetPhone) {
-      api.dial(targetPhone, contact?.name ?? name).catch(() => undefined);
+      api.dial(targetPhone, contact?.name ?? name, chosenSim).catch(() => undefined);
     }
 
     phoneIncomingRef.current = false;
@@ -446,6 +471,7 @@ export default function App() {
       speaker: false,
       onHold: false,
       audioRoute: 'Connecting audio…',
+      sim: chosenSim,
     });
 
     // Live two-way call audio with the paired phone over the server relay.
@@ -612,12 +638,14 @@ export default function App() {
     threadId: string,
     text: string,
     attachment?: MessageAttachment,
+    sim?: string,
   ) => {
     const msgId = `m-${Date.now()}`;
     const nowLabel = new Date().toLocaleTimeString([], {
       hour: 'numeric',
       minute: '2-digit',
     });
+    const chosenSim = sim || threads.find((t) => t.id === threadId)?.sim;
 
     setThreads((prev) =>
       prev.map((t) =>
@@ -653,9 +681,20 @@ export default function App() {
     }
 
     api
-      .send(threadId, text, attachment)
-      .then((snapshot) => setThreads(snapshot.threads))
+      .send(threadId, text, attachment, chosenSim)
+      .then((snapshot) => {
+        setThreads(snapshot.threads);
+        if (Array.isArray(snapshot.audioChecks)) setAudioChecks(snapshot.audioChecks);
+      })
       .catch(() => showToast('Message not sent — server unreachable'));
+  };
+
+  const handleSelectThreadSim = (threadId: string, sim: string) => {
+    setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, sim } : t)));
+    api
+      .setThreadSim(threadId, sim)
+      .then((snapshot) => setThreads(snapshot.threads))
+      .catch(() => showToast('Could not save the SIM choice'));
   };
 
   const handleQuickMessageFromCall = (replyText: string) => {
@@ -693,9 +732,12 @@ export default function App() {
       setDevice({
         id: snapshot.device?.id ?? pair.deviceId,
         name: snapshot.device?.name ?? pair.name,
+        model: snapshot.device?.model ?? null,
         localUrls: snapshot.device?.localUrls || [],
         bluetoothUrls: snapshot.device?.bluetoothUrls || [],
+        sims: snapshot.device?.sims || [],
       });
+      setAudioChecks(Array.isArray(snapshot.audioChecks) ? snapshot.audioChecks : []);
       setLocked(false);
       setThreads(snapshot.threads);
       setDemoMode(Boolean(snapshot.demo));
@@ -894,6 +936,8 @@ export default function App() {
               activeThreadId={activeThreadId}
               onSelectThread={handleSelectThread}
               onSendMessage={handleSendMessage}
+              onSelectSim={handleSelectThreadSim}
+              sims={device?.sims || []}
               onTogglePin={(id) => {
                 setThreads((prev) =>
                   prev.map((t) => (t.id === id ? { ...t, pinned: !t.pinned } : t)),
@@ -971,7 +1015,10 @@ export default function App() {
         <PairingSheet
           deviceName={device?.name}
           deviceId={device?.id}
+          deviceModel={device?.model || null}
           localUrls={device?.localUrls || []}
+          sims={device?.sims || []}
+          audioChecks={audioChecks}
           onPairAgain={() =>
             void closeSession('Ready for a new phone. Enter the fresh 6-digit code shown there.')
           }
@@ -1005,6 +1052,7 @@ export default function App() {
         <ActiveCallOverlay
           call={activeCall}
           contacts={contacts}
+          lineLabel={activeCallLineLabel}
           onEndCall={endActiveCall}
           onUpdateCall={(patch) => {
             if (typeof patch.muted === 'boolean') callAudioRef.current?.setMuted(patch.muted);

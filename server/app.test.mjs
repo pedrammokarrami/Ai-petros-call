@@ -1631,3 +1631,134 @@ test('SSE stream pushes state events after an inbound SMS', async () => {
     await s.stop();
   }
 });
+
+test('the paired phone publishes its SIM cards and the chosen SIM follows each conversation', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = '5'.repeat(32);
+  const deviceId = 'android-sim1';
+  const signDevice = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'content-type': 'application/json', 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        deviceId,
+        secret,
+        name: 'Dual SIM phone',
+        model: 'Pixel 8',
+        sims: [
+          { id: '1', slot: 0, name: 'Irancell', number: '+989120000001' },
+          { id: '2', slot: 1, name: 'MCI', number: '+989120000002' },
+        ],
+      }),
+    });
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const auth = { authorization: `Bearer ${pair.token}`, 'content-type': 'application/json' };
+    const state = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(state.device.model, 'Pixel 8');
+    assert.equal(state.device.sims.length, 2);
+    assert.deepEqual(state.device.sims.map((sim) => sim.name), ['Irancell', 'MCI']);
+
+    const opened = await (
+      await fetch(`${s.base}/api/threads`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ name: 'Sara', phone: '+989121234567' }),
+      })
+    ).json();
+    const threadId = opened.threads[0].id;
+
+    const chosen = await (
+      await fetch(`${s.base}/api/threads/${encodeURIComponent(threadId)}/sim`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ sim: '2' }),
+      })
+    ).json();
+    assert.equal(chosen.threads.find((t) => t.id === threadId).sim, '2');
+
+    // A text without an explicit SIM still uses the conversation's saved line.
+    await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ threadId, text: 'from the second SIM' }),
+    });
+    await fetch(`${s.base}/api/call`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ phone: '+989121234567', sim: '1' }),
+    });
+
+    const body = JSON.stringify({ deviceId });
+    const poll = await (
+      await fetch(`${s.base}/api/commands/poll`, {
+        method: 'POST',
+        headers: signDevice(body),
+        body,
+      })
+    ).json();
+    const sms = poll.commands.find((command) => command.kind === 'sms');
+    const call = poll.commands.find((command) => command.kind === 'call');
+    assert.equal(sms.sim, '2', 'the text uses the SIM remembered for the conversation');
+    assert.equal(call.sim, '1', 'the call uses the SIM picked for it');
+  } finally {
+    await s.stop();
+  }
+});
+
+test('call audio self-test results are stored per phone model and shown in state', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = '6'.repeat(32);
+  const deviceId = 'android-audiochk1';
+  const signDevice = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'content-type': 'application/json', 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'Test phone', model: 'Pixel 8' }),
+    });
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    const auth = { authorization: `Bearer ${pair.token}` };
+    const report = async (payload) => {
+      const body = JSON.stringify({ event: 'callaudio:report', deviceId, payload });
+      return fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(body), body });
+    };
+
+    const passed = await report({ model: 'Pixel 8', android: '14', result: 'pass', rms: 4200 });
+    assert.equal(passed.status, 200);
+    assert.equal((await report({ model: 'Galaxy A14', android: '13', result: 'fail', rms: 40 })).status, 200);
+    // Running the check again on the same model replaces its earlier result.
+    assert.equal((await report({ model: 'Pixel 8', android: '14', result: 'weak', rms: 300 })).status, 200);
+    assert.equal((await report({ result: 'maybe' })).status, 400);
+
+    const state = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    assert.equal(state.audioChecks.length, 2);
+    const pixel = state.audioChecks.find((check) => check.model === 'Pixel 8');
+    assert.equal(pixel.result, 'weak');
+    assert.equal(pixel.rms, 300);
+    const galaxy = state.audioChecks.find((check) => check.model === 'Galaxy A14');
+    assert.equal(galaxy.result, 'fail');
+  } finally {
+    await s.stop();
+  }
+});

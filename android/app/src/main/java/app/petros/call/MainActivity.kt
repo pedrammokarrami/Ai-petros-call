@@ -90,6 +90,7 @@ private fun PetrosCallScreen() {
 
     var serverUrl by remember { mutableStateOf(Prefs.serverUrl(ctx)) }
     var message by remember { mutableStateOf("") }
+    var audioMessage by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
 
     val listening = remember(revision) { Prefs.isListening(ctx) }
@@ -293,6 +294,65 @@ private fun PetrosCallScreen() {
                 localUrls.forEach { url ->
                     Text(url, color = Accent, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+
+        Section(title = "SIM cards") {
+            val sims = remember(revision) { Sims.list(ctx) }
+            if (sims.isEmpty()) {
+                Text(
+                    "No SIM cards detected. Grant Phone state permission so the web app can pick a line.",
+                    color = Muted,
+                    fontSize = 12.5.sp,
+                )
+            } else {
+                Text(
+                    "The web app can pick which line sends each text and call.",
+                    color = Muted,
+                    fontSize = 12.5.sp,
+                )
+                Spacer(Modifier.height(8.dp))
+                sims.forEach { sim ->
+                    Text(
+                        "SIM ${sim.slot + 1}" +
+                            (if (sim.name.isNotEmpty()) " · ${sim.name}" else "") +
+                            (if (sim.number.isNotEmpty()) " · ${sim.number}" else ""),
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        }
+
+        Section(title = "Call audio check") {
+            val lastAudio = remember(revision) { Prefs.lastAudioResult(ctx) }
+            val lastRms = remember(revision) { Prefs.lastAudioRms(ctx) }
+            val lastAt = remember(revision) { Prefs.lastAudioCheckedAt(ctx) }
+            Text(
+                if (lastAudio.isEmpty()) {
+                    "Not tested yet. The check plays a short tone and records it with the microphone."
+                } else {
+                    "${AudioCheck.label(lastAudio)} · level $lastRms · ${TimeUtil.clock(lastAt)}"
+                },
+                color = Muted,
+                fontSize = 12.5.sp,
+            )
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = {
+                    audioMessage = "Testing speaker and microphone…"
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { AudioSelfTest.run(ctx.applicationContext) }
+                        audioMessage = "${AudioCheck.label(result.verdict)} · level ${Math.round(result.rms)}"
+                        revision++
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+            ) { Text("Run audio check") }
+            if (audioMessage.isNotEmpty()) {
+                Spacer(Modifier.height(8.dp))
+                Text(audioMessage, color = Muted, fontSize = 12.5.sp)
             }
         }
 

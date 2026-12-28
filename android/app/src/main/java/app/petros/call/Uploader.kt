@@ -14,6 +14,7 @@ data class Command(
     val phone: String,
     val text: String,
     val callId: String,
+    val sim: String = "",
 )
 
 /** Posts queued events to the Petros Call server with the official webhook signature. */
@@ -92,6 +93,7 @@ object Uploader {
                     phone = item.optString("phone"),
                     text = item.optString("text"),
                     callId = item.optString("callId"),
+                    sim = item.optString("sim"),
                 )
             }
         } catch (_: Exception) {
@@ -122,6 +124,17 @@ object Uploader {
         signedPost(ctx, "/api/commands/ack", payload.toString())
     }
 
+    /** Builds and signs one inbox event and sends it right away. */
+    fun sendEvent(ctx: Context, event: String, payload: JSONObject): Int {
+        val body = JSONObject()
+            .put("id", "evt_" + java.util.UUID.randomUUID().toString().take(8))
+            .put("event", event)
+            .put("deviceId", Prefs.deviceId(ctx))
+            .put("payload", payload)
+            .toString()
+        return sendSigned(ctx, body)
+    }
+
     /**
      * Tells the server about this phone (id + secret) so that the rotating 6-digit code
      * can be checked when the user types it in the web app.
@@ -135,6 +148,9 @@ object Uploader {
             .put("name", Prefs.deviceName(ctx))
             .put("hardwareId", Prefs.hardwareId(ctx))
             .put("platform", "android")
+            .put("model", android.os.Build.MODEL.orEmpty())
+        val sims = Sims.json(ctx)
+        if (sims.length() > 0) payload.put("sims", sims)
         val urls = LocalServer.localUrls()
         if (urls.isNotEmpty()) {
             val array = org.json.JSONArray()

@@ -114,6 +114,22 @@ object Prefs {
         sp(ctx).edit().putString("last_result", value).apply()
     }
 
+    // ---- call audio self-test ------------------------------------------------
+
+    fun lastAudioResult(ctx: Context): String = sp(ctx).getString("audio_check_result", "") ?: ""
+
+    fun lastAudioRms(ctx: Context): Int = sp(ctx).getInt("audio_check_rms", 0)
+
+    fun lastAudioCheckedAt(ctx: Context): Long = sp(ctx).getLong("audio_check_at", 0L)
+
+    fun setLastAudioResult(ctx: Context, result: String, rms: Double) {
+        sp(ctx).edit()
+            .putString("audio_check_result", result)
+            .putInt("audio_check_rms", Math.round(rms).toInt())
+            .putLong("audio_check_at", System.currentTimeMillis())
+            .apply()
+    }
+
     // ---- outbox -------------------------------------------------------------
 
     fun events(ctx: Context): List<EventRecord> {

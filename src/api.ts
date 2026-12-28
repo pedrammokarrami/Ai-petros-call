@@ -1,5 +1,21 @@
 import type { MessageAttachment, MessageThread, ServerCallRecord } from './types';
 
+export interface DeviceSim {
+  id: string;
+  slot?: number;
+  name?: string;
+  number?: string;
+}
+
+export interface AudioCheck {
+  id: string;
+  model: string;
+  android: string;
+  result: string;
+  rms: number;
+  at: string;
+}
+
 export interface ServerSnapshot {
   ok: boolean;
   demo: boolean;
@@ -8,13 +24,16 @@ export interface ServerSnapshot {
   threads: MessageThread[];
   calls?: ServerCallRecord[];
   contacts?: { id: string; name: string; phone: string }[];
+  audioChecks?: AudioCheck[];
   paired?: boolean;
   device?: {
     id: string;
     name: string;
     platform: string;
+    model?: string | null;
     localUrls?: string[];
     bluetoothUrls?: string[];
+    sims?: DeviceSim[];
   } | null;
   activeCall?: {
     callId: string;
@@ -114,20 +133,25 @@ export const api = {
   pair: (code: string) =>
     call<PairResult>('pair', { method: 'POST', body: JSON.stringify({ code }) }),
   logout: () => call<{ ok: boolean }>('pair/logout', { method: 'POST', body: '{}' }),
-  dial: (phone: string, name?: string) =>
+  dial: (phone: string, name?: string, sim?: string) =>
     call<{ ok: boolean; queued?: boolean; commandId?: string }>('call', {
       method: 'POST',
-      body: JSON.stringify({ phone, name }),
+      body: JSON.stringify({ phone, name, sim }),
     }),
   callAction: (action: 'answer' | 'end', phone?: string) =>
     call<{ ok: boolean; queued?: boolean }>('call/action', {
       method: 'POST',
       body: JSON.stringify({ action, phone }),
     }),
-  send: (threadId: string, text: string, attachment?: MessageAttachment) =>
+  send: (threadId: string, text: string, attachment?: MessageAttachment, sim?: string) =>
     call<ServerSnapshot>('send', {
       method: 'POST',
-      body: JSON.stringify({ threadId, text, attachment }),
+      body: JSON.stringify({ threadId, text, attachment, sim }),
+    }),
+  setThreadSim: (threadId: string, sim: string) =>
+    call<ServerSnapshot>(`threads/${encodeURIComponent(threadId)}/sim`, {
+      method: 'POST',
+      body: JSON.stringify({ sim }),
     }),
   openThread: (draft: ThreadDraft) =>
     call<ServerSnapshot>('threads', { method: 'POST', body: JSON.stringify(draft) }),

@@ -101,24 +101,38 @@ The local server also exposes the phone's live call (`state.activeCall`), so the
 phone rings on an incoming call, and `POST /api/call/action {action: answer|end}` answers
 or ends the call on the SIM.
 
+## SIM selection and call audio check
+
+- **Pick the line per conversation.** The Android app publishes its SIM cards in
+  `state.device.sims` (`id`, `slot`, `name`, `number`). The web composer shows a Line picker
+  when the phone has more than one SIM; choosing one calls `POST /api/threads/:id/sim` and is
+  remembered on the thread, so later texts (`/api/send`) and calls (`/api/call`) carry the same
+  `sim` in the queued command. Android sends SMS through `SmsManager` for that subscription
+  and dials with that SIM's `PhoneAccountHandle`.
+- **Check call audio on the phone.** The Android app has a "Call audio check" button that
+  plays a 440 Hz tone through the speaker and records it with the microphone, then reports
+  `callaudio:report` (`{model, android, result: pass|weak|fail, rms}`). Results appear in
+  `state.audioChecks` (latest per model) and in the web pairing sheet under "Call audio check",
+  so a phone model where call audio fails is visible before relying on it.
+
 ## HTTP API
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | GET | `/api/health` | none | service status, gateway and APNs state (no message counts) |
-| GET | `/api/state` | token | all threads + gateway mode |
+| GET | `/api/state` | token | all threads, calls, contacts, SIM cards, call-audio checks and gateway mode |
 | GET | `/api/events` | token | Server-Sent Events stream (`state` events) |
-| POST | `/api/send` | token | `{threadId, text, attachment?}` → store and deliver: through `/3rdparty/v1/messages` when the HTTP gateway is set, otherwise queued for the paired Android phone, which sends the SMS on its own SIM |
-| POST | `/api/call` | token | `{phone}` → queue a dial command for the paired Android phone (it places the call and reports it as an outgoing call) |
+| POST | `/api/send` | token | `{threadId, text, attachment?, sim?}` → store and deliver: through `/3rdparty/v1/messages` when the HTTP gateway is set, otherwise queued for the paired Android phone, which sends the SMS on its own SIM (the SIM chosen for the conversation when `sim` is omitted) |
+| POST | `/api/call` | token | `{phone, sim?}` → queue a dial command for the paired Android phone (it places the call on that SIM and reports it as an outgoing call) |
 | POST | `/api/call/action` | token | `{action: "answer" \| "end", phone?}` → queue an answer/end command for the paired phone |
-| POST | `/api/commands/poll` | signature | the Android app collects its queued SMS/call commands |
+| POST | `/api/commands/poll` | signature | the Android app collects its queued SMS/call commands (with the `sim` to use) |
 | POST | `/api/commands/ack` | signature | the Android app reports a command's result; an SMS message becomes `Server-Routed` or `Failed` |
 | GET | `/api/apk` | none | the latest Android APK (`petros-call.apk`, published to the server on deploy) |
-| POST | `/api/pair/register` | none | `{deviceId, secret, name?, hardwareId?}` — the Android app registers itself; a reinstalled phone with the same `hardwareId` takes over its old device's threads, calls, sessions and queued commands |
+| POST | `/api/pair/register` | none | `{deviceId, secret, name?, hardwareId?, localUrls?, bluetoothUrls?, sims?, model?}` — the Android app registers itself; a reinstalled phone with the same `hardwareId` takes over its old device's threads, calls, sessions and queued commands |
 | POST | `/api/pair` | none | `{code}` — the 6-digit code shown on the phone → `{token, deviceId, name}` |
-| POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`), the Petros Call Android app's `call:incoming` / `call:ended` events, its history uploads (`sms:import`, `call:import`), or a flat `{from, text}` |
+| POST | `/api/inbox` | signature | SMS Gateway webhook (`event: "sms:received"`), the Petros Call Android app's `call:incoming` / `call:ended` events, its history uploads (`sms:import`, `call:import`, `contacts:import`), its call audio check (`callaudio:report`), or a flat `{from, text}` |
 | POST | `/api/threads` | token | `{id?, name, phone, contactId?}` open or create a thread |
-| POST | `/api/threads/:id/read` · `/pin` | token | clear unread · toggle pin |
+| POST | `/api/threads/:id/read` · `/pin` · `/sim` | token | clear unread · toggle pin · set the conversation's SIM (`{sim}`) |
 | DELETE | `/api/threads/:id` | token | delete a thread |
 | DELETE | `/api/calls/:id` | token | delete a reported call |
 | POST | `/api/devices` | token | `{token, platform, sandbox?}` register an APNs device token |

@@ -55,6 +55,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (!Array.isArray(state.calls)) state.calls = [];
     if (!Array.isArray(state.commands)) state.commands = [];
     if (!Array.isArray(state.contacts)) state.contacts = [];
+    if (!Array.isArray(state.audioChecks)) state.audioChecks = [];
     return state;
   }
 
@@ -188,36 +189,55 @@ export function createStore({ dataDir, seed, logger = console }) {
     return true;
   }
 
-  function registerDevice({ token, platform, sandbox, secret, name, hardwareId, localUrls, bluetoothUrls }) {
+  function registerDevice({
+    token,
+    platform,
+    sandbox,
+    secret,
+    name,
+    hardwareId,
+    localUrls,
+    bluetoothUrls,
+    sims,
+    model,
+  }) {
     if (!token) return null;
     const devices = load().devices;
     const existing = devices.find((d) => d.token === token);
+    const details = {
+      ...(platform ? { platform } : {}),
+      ...(typeof sandbox === 'boolean' ? { sandbox } : {}),
+      ...(secret ? { secret } : {}),
+      ...(name ? { name } : {}),
+      ...(hardwareId ? { hardwareId } : {}),
+      ...(localUrls ? { localUrls } : {}),
+      ...(bluetoothUrls ? { bluetoothUrls } : {}),
+      ...(Array.isArray(sims) ? { sims } : {}),
+      ...(model ? { model } : {}),
+    };
     if (existing) {
-      Object.assign(existing, {
-        platform: platform || existing.platform,
-        ...(typeof sandbox === 'boolean' ? { sandbox } : {}),
-        ...(secret ? { secret } : {}),
-        ...(name ? { name } : {}),
-        ...(hardwareId ? { hardwareId } : {}),
-        ...(localUrls ? { localUrls } : {}),
-        ...(bluetoothUrls ? { bluetoothUrls } : {}),
-        seenAt: new Date().toISOString(),
-      });
+      Object.assign(existing, details, { seenAt: new Date().toISOString() });
     } else {
       devices.push({
         token,
         platform: platform || 'ios',
         sandbox: Boolean(sandbox),
-        ...(secret ? { secret } : {}),
-        ...(name ? { name } : {}),
-        ...(hardwareId ? { hardwareId } : {}),
-        ...(localUrls ? { localUrls } : {}),
-        ...(bluetoothUrls ? { bluetoothUrls } : {}),
+        ...details,
         seenAt: new Date().toISOString(),
       });
     }
     save();
     return devices;
+  }
+
+  // Remembers the SIM chosen for a conversation so later texts and calls reuse it.
+  function setThreadSim(threadId, sim) {
+    const thread = getThread(threadId);
+    if (!thread) return null;
+    if (sim) thread.sim = sim;
+    else delete thread.sim;
+    save();
+    return thread;
   }
 
   // Messages imported or received live carry their epoch in the id ("m-<ms>-…"), so
@@ -471,7 +491,7 @@ export function createStore({ dataDir, seed, logger = console }) {
 
   // The web app can ask the phone to send an SMS or place a call. A command waits
   // in the queue until the phone polls for it, then the phone reports the result.
-  function enqueueCommand({ deviceId, kind, phone, text, threadId, messageId, callId }) {
+  function enqueueCommand({ deviceId, kind, phone, text, threadId, messageId, callId, sim }) {
     const s = load();
     if (!Array.isArray(s.commands)) s.commands = [];
     const command = {
@@ -486,6 +506,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (threadId) command.threadId = threadId;
     if (messageId) command.messageId = messageId;
     if (callId) command.callId = callId;
+    if (sim) command.sim = sim;
     s.commands.push(command);
     if (s.commands.length > 300) {
       const finished = s.commands.filter((c) => c.status === 'done' || c.status === 'failed');
@@ -513,6 +534,7 @@ export function createStore({ dataDir, seed, logger = console }) {
       phone: command.phone,
       ...(command.text !== undefined ? { text: command.text } : {}),
       ...(command.callId ? { callId: command.callId } : {}),
+      ...(command.sim ? { sim: command.sim } : {}),
     }));
   }
 
@@ -536,6 +558,44 @@ export function createStore({ dataDir, seed, logger = console }) {
     return device;
   }
 
+  // ---- call audio check results --------------------------------------------
+
+  // The Android app plays a test tone through its speaker and records it with its
+  // microphone, then reports whether call audio works on that phone model.
+  function recordAudioCheck({ deviceId, model, android, result, rms, at }) {
+    const s = load();
+    if (!Array.isArray(s.audioChecks)) s.audioChecks = [];
+    const entry = {
+      id: `audio-${randomUUID().slice(0, 8)}`,
+      deviceId,
+      model: model || 'Android phone',
+      android: android || '',
+      result,
+      rms: Number.isFinite(Number(rms)) ? Math.round(Number(rms)) : 0,
+      at: at || new Date().toISOString(),
+    };
+    s.audioChecks = s.audioChecks.filter(
+      (item) => !(item.deviceId === deviceId && item.model === entry.model && item.android === entry.android),
+    );
+    s.audioChecks.unshift(entry);
+    if (s.audioChecks.length > 100) s.audioChecks.length = 100;
+    save();
+    return entry;
+  }
+
+  function listAudioChecks({ deviceId } = {}) {
+    const checks = load().audioChecks || [];
+    const scoped = deviceId ? checks.filter((item) => item.deviceId === deviceId) : checks;
+    return scoped.map((item) => ({
+      id: item.id,
+      model: item.model,
+      android: item.android,
+      result: item.result,
+      rms: item.rms,
+      at: item.at,
+    }));
+  }
+
   return {
     file,
     load,
@@ -553,6 +613,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     deleteThread,
     registerDevice,
     updateDevice,
+    setThreadSim,
     mergeDevices,
     listDevices,
     getDevice,
@@ -569,5 +630,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     takePendingCommands,
     getCommand,
     finishCommand,
+    recordAudioCheck,
+    listAudioChecks,
   };
 }

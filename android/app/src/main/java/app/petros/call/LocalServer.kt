@@ -156,14 +156,16 @@ object LocalServer {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val threadId = json?.optString("threadId").orEmpty()
                 val text = json?.optString("text").orEmpty()
+                val sim = json?.optString("sim").orEmpty()
                 val phone = threadId.removePrefix("local-")
-                if (phone.isNotEmpty() && text.isNotEmpty()) sendSms(ctx, phone, text)
+                if (phone.isNotEmpty() && text.isNotEmpty()) sendSms(ctx, phone, text, sim)
                 respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
             }
             "call" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val phone = json?.optString("phone").orEmpty()
-                dial(ctx, phone)
+                val sim = json?.optString("sim").orEmpty()
+                dial(ctx, phone, sim.ifEmpty { threadSim(ctx, phone) })
                 respondJson(output, 200, JSONObject().put("ok", true).put("queued", true))
             }
             "callAction" -> {
@@ -181,7 +183,13 @@ object LocalServer {
             }
             "threadId" -> {
                 val id = Uri.decode(path.removePrefix("/api/threads/").substringBefore("/"))
-                if (method == "DELETE") forgetThread(ctx, id.removePrefix("local-"))
+                val phone = id.removePrefix("local-")
+                if (method == "DELETE") {
+                    forgetThread(ctx, phone)
+                } else if (method == "POST" && path.endsWith("/sim")) {
+                    val json = runCatching { JSONObject(body) }.getOrNull()
+                    rememberThreadSim(ctx, phone, json?.optString("sim").orEmpty())
+                }
                 respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
             }
             "deleteCall" -> respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
@@ -353,10 +361,20 @@ object LocalServer {
 
     // ---- Local actions --------------------------------------------------------
 
-    private fun sendSms(ctx: Context, phone: String, text: String) {
+    private fun sendSms(ctx: Context, phone: String, text: String, sim: String = "") {
         if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.SEND_SMS) != PackageManager.PERMISSION_GRANTED) return
         try {
-            val sms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+            val baseSms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ctx.getSystemService(SmsManager::class.java) else SmsManager.getDefault()
+            val subId = Sims.subId(sim)
+            val sms = if (subId >= 0) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    baseSms?.createForSubscriptionId(subId) ?: baseSms
+                } else {
+                    SmsManager.getSmsManagerForSubscriptionId(subId)
+                }
+            } else {
+                baseSms
+            } ?: return
             val parts = sms.divideMessage(text)
             if (parts.size > 1) sms.sendMultipartTextMessage(phone, null, parts, null, null) else sms.sendTextMessage(phone, null, text, null, null)
             rememberSent(ctx, phone, text)
@@ -365,12 +383,21 @@ object LocalServer {
         }
     }
 
-    private fun dial(ctx: Context, phone: String) {
+    private fun dial(ctx: Context, phone: String, sim: String = "") {
         if (phone.isBlank() || ContextCompat.checkSelfPermission(ctx, Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED) return
         try {
             val uri = Uri.fromParts("tel", phone, null)
+            val extras = Bundle()
+            val subId = Sims.subId(sim)
+            if (subId >= 0) {
+                runCatching {
+                    val telecom = ctx.getSystemService(TelecomManager::class.java)
+                    val handle = telecom?.callCapablePhoneAccounts?.firstOrNull { it.id == subId.toString() }
+                    if (handle != null) extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                }
+            }
             val telecom = ctx.getSystemService(TelecomManager::class.java)
-            if (telecom != null) telecom.placeCall(uri, Bundle()) else return
+            if (telecom != null) telecom.placeCall(uri, extras) else return
             CallTracker.beginOutgoing(ctx, "call-local-${System.currentTimeMillis()}", phone)
         } catch (_: Exception) {
             /* dial failed */
@@ -412,7 +439,26 @@ object LocalServer {
         root.remove(phone)
         val sent = runCatching { JSONObject(sp.getString("sent", "{}") ?: "{}") }.getOrDefault(JSONObject())
         sent.remove(phone)
-        sp.edit().putString("threads", root.toString()).putString("sent", sent.toString()).apply()
+        val sims = runCatching { JSONObject(sp.getString("thread_sims", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        sims.remove(phone)
+        sp.edit()
+            .putString("threads", root.toString())
+            .putString("sent", sent.toString())
+            .putString("thread_sims", sims.toString())
+            .apply()
+    }
+
+    private fun rememberThreadSim(ctx: Context, phone: String, sim: String) {
+        if (phone.isEmpty()) return
+        val sp = prefs(ctx)
+        val root = runCatching { JSONObject(sp.getString("thread_sims", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        if (sim.isNotEmpty()) root.put(phone, sim) else root.remove(phone)
+        sp.edit().putString("thread_sims", root.toString()).apply()
+    }
+
+    private fun threadSim(ctx: Context, phone: String): String {
+        val root = runCatching { JSONObject(prefs(ctx).getString("thread_sims", "{}") ?: "{}") }.getOrDefault(JSONObject())
+        return root.optString(phone, "")
     }
 
     // ---- State ----------------------------------------------------------------
@@ -468,7 +514,7 @@ object LocalServer {
 
         fun threadFor(phone: String): JSONObject {
             return threadsByPhone.getOrPut(phone) {
-                JSONObject()
+                val thread = JSONObject()
                     .put("id", "local-$phone")
                     .put("name", nameFor(phone))
                     .put("phone", phone)
@@ -477,6 +523,9 @@ object LocalServer {
                     .put("lastTimestamp", "")
                     .put("routeMode", "server-routed")
                     .put("messages", JSONArray())
+                val savedSim = threadSim(ctx, phone)
+                if (savedSim.isNotEmpty()) thread.put("sim", savedSim)
+                thread
             }
         }
 
@@ -605,8 +654,10 @@ object LocalServer {
                     .put("id", "local-phone")
                     .put("name", Prefs.deviceName(ctx))
                     .put("platform", "android")
+                    .put("model", Build.MODEL.orEmpty())
                     .put("localUrls", urls)
-                    .put("bluetoothUrls", btUrls),
+                    .put("bluetoothUrls", btUrls)
+                    .put("sims", Sims.json(ctx)),
             )
             .put("gateway", JSONObject().put("configured", true).put("mode", "local"))
             .put("threads", threads)

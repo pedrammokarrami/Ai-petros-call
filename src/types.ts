@@ -68,6 +68,7 @@ export interface MessageThread {
   unreadCount: number;
   lastTimestamp: string;
   routeMode: RouteMode;
+  sim?: string;
   messages: ChatMessage[];
 }
 
@@ -84,6 +85,7 @@ export interface ActiveCallState {
   speaker: boolean;
   onHold: boolean;
   audioRoute: string;
+  sim?: string;
 }
 
 export interface IncomingCallState {

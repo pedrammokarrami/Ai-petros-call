@@ -75,11 +75,26 @@ object Commander {
             return
         }
         try {
-            val sms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val baseSms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 ctx.getSystemService(SmsManager::class.java)
             } else {
                 @Suppress("DEPRECATION")
                 SmsManager.getDefault()
+            }
+            // Use the SIM picked for this conversation when the phone has more than one.
+            val subId = Sims.subId(command.sim)
+            val sms = if (subId >= 0) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    baseSms?.createForSubscriptionId(subId) ?: baseSms
+                } else {
+                    SmsManager.getSmsManagerForSubscriptionId(subId)
+                }
+            } else {
+                baseSms
+            }
+            if (sms == null) {
+                Uploader.ackCommand(ctx, command.id, false, "no SMS service on this phone")
+                return
             }
             // The server hears the result from the radio (SmsStatusReceiver), not from this call.
             val requestCode = command.id.hashCode()
@@ -134,11 +149,20 @@ object Commander {
             val callId = command.callId.ifEmpty { "call-${System.currentTimeMillis()}" }
             CallTracker.beginOutgoing(ctx, callId, phone)
             val uri = Uri.fromParts("tel", phone, null)
+            val extras = Bundle()
+            val subId = Sims.subId(command.sim)
+            if (subId >= 0) {
+                runCatching {
+                    val telecom = ctx.getSystemService(TelecomManager::class.java)
+                    val handle = telecom?.callCapablePhoneAccounts?.firstOrNull { it.id == subId.toString() }
+                    if (handle != null) extras.putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle)
+                }
+            }
             var placed = false
             try {
                 val telecom = ctx.getSystemService(TelecomManager::class.java)
                 if (telecom != null) {
-                    telecom.placeCall(uri, Bundle())
+                    telecom.placeCall(uri, extras)
                     placed = true
                 }
             } catch (_: Exception) {
