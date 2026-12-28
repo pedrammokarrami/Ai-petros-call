@@ -952,7 +952,7 @@ test('the phone address book syncs to the paired web app', async () => {
       body,
     });
     assert.equal(upload.status, 200);
-    assert.equal((await upload.json()).imported, 2, 'one contact per phone number');
+    assert.equal((await upload.json()).imported, 3, 'the duplicate phone number updates the same contact');
 
     const pair = await (
       await fetch(`${s.base}/api/pair`, {
