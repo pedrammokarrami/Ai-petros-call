@@ -107,6 +107,8 @@ object HelperMain {
             private set
         private var captureThread: Thread? = null
         private var keepAlive: Thread? = null
+        private var reconnectThread: Thread? = null
+        @Volatile private var activeUrls: List<String> = emptyList()
         private val sockets = CopyOnWriteArrayList<MiniWs>()
         private val playLock = Any()
         private var track: AudioTrack? = null
@@ -123,18 +125,21 @@ object HelperMain {
             }
         }
 
+        private fun openSocket(url: String): MiniWs = MiniWs(
+            url,
+            onOpen = {},
+            onBinary = { bytes -> play(bytes) },
+            onClosed = {},
+        )
+
         @Synchronized
         fun start() {
             if (running) return
             running = true
             val urls = listOf(cloudUrl, localUrl).filter { it.isNotBlank() }
+            activeUrls = urls
             for (url in urls) {
-                val ws = MiniWs(
-                    url,
-                    onOpen = {},
-                    onBinary = { bytes -> play(bytes) },
-                    onClosed = {},
-                )
+                val ws = openSocket(url)
                 sockets.add(ws)
                 ws.connect()
             }
@@ -149,6 +154,27 @@ object HelperMain {
                     for (ws in sockets) if (ws.isOpen()) runCatching { ws.ping() }
                 }
             }, "petros-helper-keepalive").also { it.start() }
+            // A dropped relay socket must be reopened while the call is still going.
+            reconnectThread = Thread({
+                while (running) {
+                    try {
+                        Thread.sleep(3000)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    if (!running) break
+                    val urlsNow = activeUrls
+                    for (index in urlsNow.indices) {
+                        val current = sockets.getOrNull(index) ?: continue
+                        if (!current.isOpen() && !current.isRunning()) {
+                            runCatching { current.close() }
+                            val fresh = openSocket(urlsNow[index])
+                            runCatching { sockets.set(index, fresh) }
+                            fresh.connect()
+                        }
+                    }
+                }
+            }, "petros-helper-reconnect").also { it.start() }
         }
 
         @Synchronized
@@ -159,6 +185,8 @@ object HelperMain {
             captureThread = null
             runCatching { keepAlive?.interrupt() }
             keepAlive = null
+            runCatching { reconnectThread?.interrupt() }
+            reconnectThread = null
             for (ws in sockets) runCatching { ws.close() }
             sockets.clear()
             synchronized(playLock) {

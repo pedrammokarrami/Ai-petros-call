@@ -433,7 +433,6 @@ private fun PetrosCallScreen() {
         }
 
         Section(title = "Bluetooth LE direct link") {
-            val bleEnabled = remember(revision) { Prefs.bleEnabled(ctx) }
             val bleRunning = remember(revision) { BleLink.isRunning() }
             val bleStatus = remember(revision) { BleLink.statusText() }
             Row(
@@ -450,10 +449,18 @@ private fun PetrosCallScreen() {
                     )
                 }
                 Switch(
-                    checked = bleEnabled,
+                    checked = bleRunning,
                     onCheckedChange = { checked ->
-                        Prefs.setBleEnabled(ctx, checked)
-                        if (checked) BleLink.start(ctx) else BleLink.stop()
+                        if (checked) {
+                            val started = BleLink.start(ctx)
+                            Prefs.setBleEnabled(ctx, started)
+                            if (!started) {
+                                message = "Bluetooth LE could not start — turn on Bluetooth, grant Bluetooth permissions and try again"
+                            }
+                        } else {
+                            Prefs.setBleEnabled(ctx, false)
+                            BleLink.stop()
+                        }
                         revision++
                     },
                 )

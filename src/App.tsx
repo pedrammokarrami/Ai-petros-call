@@ -861,7 +861,23 @@ export default function App() {
 
   nativeCallRef.current = (action: string, phone?: string) => {
     if (action === 'answer') {
-      if (incomingCall) acceptIncomingCall();
+      if (incomingCall) {
+        acceptIncomingCall();
+        return;
+      }
+      // CallKit can deliver the answer before the first state snapshot arrived in the
+      // page; answer the phone call by its number and open the live call overlay.
+      if (phone) {
+        if (device?.id) api.callAction('answer', phone).catch(() => undefined);
+        phoneIncomingRef.current = false;
+        startCall({
+          name: phone,
+          phone,
+          routeMode: 'server-routed',
+          dialOnPhone: false,
+          fromPhone: true,
+        });
+      }
       return;
     }
     if (action === 'mute' || action === 'unmute') {

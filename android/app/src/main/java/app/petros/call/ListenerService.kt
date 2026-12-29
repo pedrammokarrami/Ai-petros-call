@@ -31,8 +31,8 @@ import kotlinx.coroutines.launch
 class ListenerService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var callReceiver: BroadcastReceiver? = null
-    private var callStateCallback: Any? = null
-    private var telephonyManager: TelephonyManager? = null
+    @Volatile private var callStateCallback: Any? = null
+    @Volatile private var telephonyManager: TelephonyManager? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -46,6 +46,7 @@ class ListenerService : Service() {
         registerCallReceiver()
         registerCallStateCallback()
         scope.launch {
+            var ticks = 0
             while (isActive) {
                 if (!Prefs.registered(applicationContext) || !Prefs.hardwareSent(applicationContext)) {
                     val ok = runCatching { Uploader.register(applicationContext) }.getOrDefault(false)
@@ -60,6 +61,13 @@ class ListenerService : Service() {
                 runCatching { Uploader.flush(applicationContext) }
                 runCatching { Commander.pollAndRun(applicationContext) }
                 runCatching { Helper.ensure(applicationContext) }
+                ticks++
+                // Permissions (phone state, Bluetooth) may be granted after the service
+                // started; retry these registrations until they succeed.
+                if (callStateCallback == null) runCatching { registerCallStateCallback() }
+                if (ticks % 5 == 0 && Prefs.bleEnabled(applicationContext) && !BleLink.isRunning()) {
+                    runCatching { BleLink.start(applicationContext) }
+                }
                 delay(2000)
             }
         }

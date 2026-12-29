@@ -528,19 +528,24 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
               skipped += 1;
               continue;
             }
+            const e2e = item?.e2e === true;
+            if (e2e && !isSealed(number)) {
+              skipped += 1;
+              continue;
+            }
             const at = toMillis(item.at ?? item.startedAt);
             const durationSec = Number.isFinite(Number(item.durationSec)) ? Number(item.durationSec) : 0;
             const direction = ['incoming', 'outgoing', 'missed'].includes(item.direction)
               ? item.direction
               : 'incoming';
             const callId = item.id ? `calllog-${String(item.id)}` : `callimp-${stableId([number, String(at)])}`;
-            const already = store.getCall(callId) || store.listCalls({ deviceId: scopeDevice }).some((call) => {
+            const already = store.getCall(callId) || (!e2e && store.listCalls({ deviceId: scopeDevice }).some((call) => {
               if (call.deviceId !== scopeDevice) return false;
               const sameNumber = String(call.phone).replace(/[^\d]/g, '') === number.replace(/[^\d]/g, '');
               if (!sameNumber) return false;
               const started = Date.parse(call.startedAt);
               return Number.isFinite(started) && Math.abs(started - at) < 90_000;
-            });
+            }));
             if (already) {
               skipped += 1;
               continue;
@@ -549,12 +554,13 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
               callId,
               deviceId: scopeDevice,
               phone: number,
-              name: item.name || contactLookup(number) || number,
+              name: e2e ? number : item.name || contactLookup(number) || number,
               startedAt: isoOf(at),
               endedAt: isoOf(at + Math.max(0, durationSec) * 1000),
               answered: direction !== 'missed',
               durationSec,
               direction,
+              e2e,
             });
             imported += 1;
           }

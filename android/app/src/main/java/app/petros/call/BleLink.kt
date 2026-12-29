@@ -64,13 +64,13 @@ object BleLink {
     }
 
     @SuppressLint("MissingPermission")
-    fun start(ctx: Context) {
-        if (running) return
+    fun start(ctx: Context): Boolean {
+        if (running) return true
         val app = ctx.applicationContext
         appContext = app
-        val manager = app.getSystemService(BluetoothManager::class.java) ?: return
-        val adapter = manager.adapter ?: return
-        if (!adapter.isEnabled) return
+        val manager = app.getSystemService(BluetoothManager::class.java) ?: return false
+        val adapter = manager.adapter ?: return false
+        if (!adapter.isEnabled) return false
         val service = BluetoothGattService(SERVICE, BluetoothGattService.SERVICE_TYPE_PRIMARY)
         val tokenChar = BluetoothGattCharacteristic(
             CHAR_TOKEN,
@@ -108,7 +108,7 @@ object BleLink {
         responseChar = response
         audioOutChar = audioOut
         val server = runCatching { manager.openGattServer(app, gattCallback) }.getOrNull()
-        if (server == null) return
+        if (server == null) return false
         gattServer = server
         server.addService(service)
         running = true
@@ -121,7 +121,31 @@ object BleLink {
             .setTimeout(0)
             .build()
         val data = AdvertiseData.Builder().addServiceUuid(ParcelUuid(SERVICE)).setIncludeDeviceName(false).build()
-        runCatching { adv?.startAdvertising(settings, data, advertiseCallback) }
+        val advertised = runCatching {
+            if (adv == null) false else {
+                adv.startAdvertising(settings, data, advertiseCallback)
+                true
+            }
+        }.getOrDefault(false)
+        if (!advertised) {
+            cleanupAfterFailure()
+            return false
+        }
+        return true
+    }
+
+    private fun cleanupAfterFailure() {
+        running = false
+        runCatching { advertiser?.stopAdvertising(advertiseCallback) }
+        advertiser = null
+        outbound.clear()
+        senderThread?.interrupt()
+        senderThread = null
+        runCatching { gattServer?.close() }
+        gattServer = null
+        devices.clear()
+        buffers.clear()
+        connectedCount = 0
     }
 
     @SuppressLint("MissingPermission")
@@ -145,7 +169,7 @@ object BleLink {
 
     private val advertiseCallback = object : AdvertiseCallback() {
         override fun onStartFailure(errorCode: Int) {
-            running = false
+            cleanupAfterFailure()
         }
     }
 

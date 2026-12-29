@@ -32,7 +32,12 @@ class MiniWs(
                 val secure = uri.scheme.equals("wss", true) || uri.scheme.equals("https", true)
                 val port = if (uri.port > 0) uri.port else if (secure) 443 else 80
                 val host = uri.host
-                val sock = if (secure) SSLSocketFactory.getDefault().createSocket(host, port) else Socket(host, port)
+                val sock = if (secure) {
+                    SSLSocketFactory.getDefault().createSocket() as Socket
+                } else {
+                    Socket()
+                }
+                sock.connect(java.net.InetSocketAddress(host, port), 8000)
                 sock.tcpNoDelay = true
                 sock.soTimeout = 15000
                 socket = sock
@@ -72,6 +77,9 @@ class MiniWs(
     }
 
     fun isOpen(): Boolean = running && connected && output != null
+
+    /** True while the connection thread is still alive (connecting or reading). */
+    fun isRunning(): Boolean = running
 
     fun sendBinary(data: ByteArray, length: Int = data.size) {
         sendFrame(0x2, data, length)

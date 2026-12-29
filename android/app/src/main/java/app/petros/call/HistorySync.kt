@@ -182,11 +182,18 @@ object HistorySync {
                 }
                 val entry = JSONObject()
                     .put("id", cursor.getLong(idIndex))
-                    .put("number", number)
                     .put("direction", direction)
                     .put("at", cursor.getLong(dateIndex))
                     .put("durationSec", cursor.getLong(durationIndex))
-                cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }?.let { entry.put("name", it) }
+                // Call numbers stay sealed when a web client key is shared, like messages.
+                val sealed = E2e.sealText(ctx, number)
+                if (sealed != null) {
+                    entry.put("number", sealed)
+                    entry.put("e2e", true)
+                } else {
+                    entry.put("number", number)
+                    cursor.getString(nameIndex)?.takeIf { it.isNotBlank() }?.let { entry.put("name", it) }
+                }
                 rows.add(entry)
                 if (rows.size > MAX_CALLS) rows.removeAt(0)
             }
