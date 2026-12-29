@@ -245,9 +245,26 @@ export default function App() {
     return left.length > 0 && left === right;
   };
 
+  // The iPhone app activates its AVAudioSession for calls started in this page as well
+  // as for CallKit calls, so the microphone and speaker work inside the web view.
+  const notifyNativeAudio = (active: boolean) => {
+    try {
+      const handler = (
+        window as unknown as {
+          webkit?: { messageHandlers?: { petros?: { postMessage: (value: unknown) => void } } };
+        }
+      ).webkit?.messageHandlers?.petros;
+      handler?.postMessage({ type: 'audio', active });
+    } catch {
+      /* not inside the iPhone app */
+    }
+  };
+
   const stopCallAudio = () => {
+    const hadAudio = Boolean(callAudioRef.current);
     callAudioRef.current?.stop();
     callAudioRef.current = null;
+    if (hadAudio) notifyNativeAudio(false);
   };
 
   // End-to-end encryption helpers: derive the session key from this browser's
@@ -754,6 +771,7 @@ export default function App() {
         },
       });
       callAudioRef.current = audio;
+      notifyNativeAudio(true);
       void audio.start();
     }
   };

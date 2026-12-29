@@ -22,6 +22,7 @@ final class CallKitManager: NSObject, ObservableObject, PKPushRegistryDelegate, 
     private var callUUIDs: [String: UUID] = [:]
     private var uuidCalls: [UUID: (callId: String, phone: String)] = [:]
     private var pendingActions: [(action: String, phone: String)] = []
+    private var audioDeactivateWork: DispatchWorkItem?
 
     private override init() {
         super.init()
@@ -113,6 +114,26 @@ final class CallKitManager: NSObject, ObservableObject, PKPushRegistryDelegate, 
             options: [.allowBluetooth, .allowBluetoothA2DP, .defaultToSpeaker]
         )
         try? session.setActive(true)
+    }
+
+    /// The web view starts and stops call audio for calls placed or answered inside the
+    /// Relay page; the app must activate its audio session for the microphone and speaker
+    /// to work there too, not only for calls answered through CallKit.
+    func setWebCallAudio(active: Bool) {
+        audioDeactivateWork?.cancel()
+        audioDeactivateWork = nil
+        if active {
+            configureAudio()
+            status = "Call audio active"
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, self.callUUIDs.isEmpty else { return }
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+            self.status = "CallKit ready"
+        }
+        audioDeactivateWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: work)
     }
 
     // MARK: - PushKit

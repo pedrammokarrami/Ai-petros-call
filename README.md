@@ -166,6 +166,14 @@ or ends the call on the SIM.
   call overlay (with its audio) for a call answered or placed on the phone itself. When the
   shell helper is bound it takes over the call audio; the in-app microphone/speaker bridge
   runs as a fallback until it connects.
+- **iPhone call audio (WKWebView).** The iPhone app grants the web view's microphone
+  capture through its WKUIDelegate and activates its `AVAudioSession` (`playAndRecord`,
+  `voiceChat`, speaker) whenever a call starts in the Relay page as well as for CallKit
+  calls, so both directions of call audio work inside the app. Calls answered from the
+  CallKit screen, calls started in the web UI and calls placed on the Android phone all
+  use the same live audio relay. Ringing while the app is in the foreground comes from the
+  call events; waking the app for a locked-screen CallKit call needs the server's APNs key
+  (`APNS_KEY_P8`, `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_BUNDLE_ID`).
 - **Call-audio check.** Alongside the quick speaker/microphone loopback, the Android setup can
   place a real test call (number entered there), wait for it to be answered and let the helper
   measure both directions for a few seconds: `pass`, `one-way` (with which side was missing) or

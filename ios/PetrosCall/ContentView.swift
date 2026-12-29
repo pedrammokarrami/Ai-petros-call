@@ -137,6 +137,7 @@ struct RelayWebView: UIViewRepresentable {
         )
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
         webView.scrollView.keyboardDismissMode = .interactive
         webView.load(URLRequest(url: url))
@@ -154,7 +155,7 @@ struct RelayWebView: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler {
         var loadedKey = ""
         private let parent: RelayWebView
 
@@ -162,15 +163,36 @@ struct RelayWebView: UIViewRepresentable {
             self.parent = parent
         }
 
+        // WKWebView denies getUserMedia (the call microphone) unless its UI delegate
+        // grants media capture for the page.
+        func webView(
+            _ webView: WKWebView,
+            requestMediaCapturePermissionFor origin: WKSecurityOrigin,
+            initiatedByFrame frame: WKFrameInfo,
+            type: WKMediaCaptureType,
+            decisionHandler: @escaping (WKMediaCapturePermissionDecision) -> Void
+        ) {
+            switch type {
+            case .microphone, .cameraAndMicrophone:
+                decisionHandler(.grant)
+            default:
+                decisionHandler(.prompt)
+            }
+        }
+
         func userContentController(
             _ userContentController: WKUserContentController,
             didReceive message: WKScriptMessage
         ) {
             guard message.name == "petros", let body = message.body as? [String: Any] else { return }
-            if (body["type"] as? String) == "session" {
+            let kind = body["type"] as? String ?? ""
+            if kind == "session" {
                 let base = body["base"] as? String ?? ""
                 let token = body["token"] as? String ?? ""
                 CallKitManager.shared.configure(serverBase: base, sessionToken: token)
+            } else if kind == "audio" {
+                let active = body["active"] as? Bool ?? false
+                CallKitManager.shared.setWebCallAudio(active: active)
             }
         }
 
