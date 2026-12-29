@@ -44,19 +44,19 @@ import java.util.concurrent.atomic.AtomicReference
  * very connection and runs as the shell user.
  */
 object AdbClient {
-    @Volatile private var manager: Manager? = null
+    @Volatile private var instance: Manager? = null
 
     fun supported(): Boolean = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
 
     private fun manager(ctx: Context): Manager {
         val app = ctx.applicationContext
-        val existing = manager
+        val existing = instance
         if (existing != null) return existing
         synchronized(this) {
-            val again = manager
+            val again = instance
             if (again != null) return again
             val created = Manager(app)
-            manager = created
+            instance = created
             return created
         }
     }
@@ -94,7 +94,7 @@ object AdbClient {
     }
 
     fun disconnect(ctx: Context) {
-        runCatching { manager?.disconnect() }
+        runCatching { instance?.disconnect() }
     }
 
     private fun discover(ctx: Context, serviceType: String, timeoutMs: Long): Pair<String, Int>? {
