@@ -96,6 +96,7 @@ private fun PetrosCallScreen() {
     var serverUrl by remember { mutableStateOf(Prefs.serverUrl(ctx)) }
     var message by remember { mutableStateOf("") }
     var audioMessage by remember { mutableStateOf("") }
+    var testNumber by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
 
     val listening = remember(revision) { Prefs.isListening(ctx) }
@@ -378,13 +379,75 @@ private fun PetrosCallScreen() {
             }
         }
 
+        Section(title = "Call audio helper (Wireless Debugging)") {
+            val helperEnabled = remember(revision) { Prefs.helperEnabled(ctx) }
+            val helperStatus = remember(revision) { Helper.statusText(ctx) }
+            val helperBound = remember(revision) { Helper.isBound() }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Use call-audio helper (Shizuku)", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        helperStatus,
+                        color = if (helperBound) Good else Muted,
+                        fontSize = 12.5.sp,
+                    )
+                }
+                Switch(
+                    checked = helperEnabled,
+                    onCheckedChange = { checked ->
+                        Prefs.setHelperEnabled(ctx, checked)
+                        if (checked) {
+                            if (Helper.hasPermission()) Helper.bind(ctx) else Helper.requestPermission(ctx)
+                        } else {
+                            Helper.stopBridge()
+                        }
+                        revision++
+                    },
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "1. Android 11+: enable Developer options → Wireless debugging.\n" +
+                    "2. Install and open Shizuku (free, Play Store).\n" +
+                    "3. In Shizuku tap Pairing and enter the 6-digit code Android shows under Wireless debugging (or scan its QR code). No computer needed.\n" +
+                    "4. Start Shizuku, come back here and allow the permission. The helper runs as the shell user to capture and play real call audio.",
+                color = Muted,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedButton(onClick = {
+                    if (!Helper.openShizuku(ctx)) {
+                        Prefs.setHelperStatus(ctx, "Shizuku is not installed yet")
+                        revision++
+                    }
+                }) { Text("Open Shizuku") }
+                OutlinedButton(onClick = {
+                    if (!Helper.available()) {
+                        Prefs.setHelperStatus(ctx, "Shizuku is not installed or not running")
+                    } else if (!Helper.hasPermission()) {
+                        Helper.requestPermission(ctx)
+                    } else {
+                        Prefs.setHelperEnabled(ctx, true)
+                        Helper.bind(ctx)
+                    }
+                    revision++
+                }) { Text(if (helperEnabled) "Reconnect helper" else "Enable helper") }
+            }
+        }
+
         Section(title = "Call audio check") {
             val lastAudio = remember(revision) { Prefs.lastAudioResult(ctx) }
             val lastRms = remember(revision) { Prefs.lastAudioRms(ctx) }
             val lastAt = remember(revision) { Prefs.lastAudioCheckedAt(ctx) }
+            val helperBound = remember(revision) { Helper.isBound() }
             Text(
                 if (lastAudio.isEmpty()) {
-                    "Not tested yet. The check plays a short tone and records it with the microphone."
+                    "Not tested yet. The quick check plays a short tone and records it with the microphone; the test call measures both call directions."
                 } else {
                     "${AudioCheck.label(lastAudio)} · level $lastRms · ${TimeUtil.clock(lastAt)}"
                 },
@@ -402,7 +465,52 @@ private fun PetrosCallScreen() {
                     }
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
-            ) { Text("Run audio check") }
+            ) { Text("Run quick audio check") }
+            Spacer(Modifier.height(12.dp))
+            OutlinedTextField(
+                value = testNumber,
+                onValueChange = { testNumber = it },
+                label = { Text("Test call number") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    if (!helperBound) {
+                        audioMessage = "Enable the call-audio helper first: it measures the real call's two directions."
+                        revision++
+                        return@OutlinedButton
+                    }
+                    val number = testNumber.trim()
+                    if (number.isEmpty()) {
+                        audioMessage = "Enter a number to call for the test."
+                        return@OutlinedButton
+                    }
+                    audioMessage = "Calling $number — answer it on the other phone, say something and listen for ~5 seconds…"
+                    scope.launch {
+                        val result = withContext(Dispatchers.IO) { AudioCallCheck.run(ctx.applicationContext, number) }
+                        audioMessage = when {
+                            result == null -> "Test call ended before it was answered — try again."
+                            result.verdict == "pass" ->
+                                "Pass · both voices travelled (other side ${result.downlinkRms.toInt()}, your voice ${result.uplinkRms.toInt()})"
+                            result.verdict == "one-way" ->
+                                if (result.downlinkRms >= AudioCheck.VOICE_RMS) {
+                                    "One-way · you heard the other side, your voice did not travel (${result.uplinkRms.toInt()})"
+                                } else {
+                                    "One-way · your voice travelled, the other side was not heard (${result.downlinkRms.toInt()})"
+                                }
+                            else -> "Fail · neither direction was heard (${result.downlinkRms.toInt()}/${result.uplinkRms.toInt()})"
+                        }
+                        revision++
+                    }
+                },
+            ) { Text("Test call & check audio") }
+            Text(
+                "Places a real call to another phone you answer; the helper records the call's downlink and uplink for a few seconds and reports pass, one-way or fail.",
+                color = Muted,
+                fontSize = 11.5.sp,
+            )
             if (audioMessage.isNotEmpty()) {
                 Spacer(Modifier.height(8.dp))
                 Text(audioMessage, color = Muted, fontSize = 12.5.sp)

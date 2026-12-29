@@ -121,6 +121,8 @@ object AudioBridge {
 
     fun isRunning(): Boolean = running
 
+    fun cloudAudioUrl(ctx: Context): String = audioUrl(ctx)
+
     private fun audioUrl(ctx: Context): String {
         val base = Prefs.serverUrl(ctx).trim().trimEnd('/')
         if (base.isEmpty()) return ""

@@ -76,13 +76,20 @@ object CallTracker {
         if (!Prefs.activeCallAnswered(ctx)) {
             Prefs.markActiveCallAnswered(ctx, System.currentTimeMillis())
         }
-        // The call is connected: bridge its audio to the paired web app.
-        AudioBridge.start(ctx, callId)
+        // The call is connected: bridge its audio to the paired web app. A bound
+        // Shizuku helper captures the real SIM call audio; otherwise the app uses
+        // its own microphone and speaker bridge.
+        if (Prefs.helperEnabled(ctx) && Helper.hasPermission()) {
+            Helper.ensure(ctx)
+        } else {
+            AudioBridge.start(ctx, callId)
+        }
     }
 
     private fun onIdle(ctx: Context) {
         val callId = Prefs.activeCallId(ctx) ?: return
         AudioBridge.stop(ctx)
+        Helper.stopBridge()
         val phone = Prefs.activeCallNumber(ctx)
         val startedAt = Prefs.activeCallStartedAt(ctx)
         val answered = Prefs.activeCallAnswered(ctx)

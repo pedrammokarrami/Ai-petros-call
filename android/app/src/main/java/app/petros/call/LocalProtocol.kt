@@ -27,6 +27,7 @@ object LocalProtocol {
     fun routeFor(method: String, path: String): String {
         val verb = method.uppercase()
         return when {
+            path == "/api/audio/helper" -> "helperAudio"
             path == "/api/audio" -> "audio"
             path == "/api/events" -> "events"
             path == "/api/health" -> "health"

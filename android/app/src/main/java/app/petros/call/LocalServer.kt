@@ -46,6 +46,7 @@ object LocalServer {
     private var serverSocket: ServerSocket? = null
     private var acceptThread: Thread? = null
     private val audioClients = CopyOnWriteArrayList<Socket>()
+    private val helperClients = CopyOnWriteArrayList<Socket>()
     private val sseClients = CopyOnWriteArrayList<Socket>()
 
     fun localUrls(): List<String> {
@@ -106,8 +107,9 @@ object LocalServer {
         running = false
         runCatching { serverSocket?.close() }
         serverSocket = null
-        for (client in audioClients + sseClients) runCatching { client.close() }
+        for (client in audioClients + sseClients + helperClients) runCatching { client.close() }
         audioClients.clear()
+        helperClients.clear()
         sseClients.clear()
     }
 
@@ -132,6 +134,10 @@ object LocalServer {
             }
             val path = rawPath.substringBefore('?')
             when (LocalProtocol.routeFor(method, path)) {
+                "helperAudio" -> if (headers["upgrade"]?.equals("websocket", true) == true) {
+                    attachHelperAudioSocket(socket, input, output, headers["sec-websocket-key"] ?: "")
+                    return
+                }
                 "audio" -> if (headers["upgrade"]?.equals("websocket", true) == true) {
                     attachAudioSocket(socket, input, output, headers["sec-websocket-key"] ?: "")
                     return
@@ -354,7 +360,17 @@ object LocalServer {
                 }
                 if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
                 when (opcode) {
-                    0x2 -> AudioBridge.playLocal(payload)
+                    0x2 -> {
+                        val helpers = helperClients.toList()
+                        if (helpers.isEmpty()) {
+                            AudioBridge.playLocal(payload)
+                        } else {
+                            val frame = LocalProtocol.wsFrame(0x2, payload)
+                            for (helper in helpers) {
+                                runCatching { helper.getOutputStream().write(frame) }
+                            }
+                        }
+                    }
                     0x8 -> break
                     0x9 -> runCatching { output.write(LocalProtocol.wsFrame(0xA, payload)) }
                     else -> {}
@@ -369,6 +385,63 @@ object LocalServer {
     }
 
     private fun wsFrame(opcode: Int, payload: ByteArray): ByteArray = LocalProtocol.wsFrame(opcode, payload)
+
+    /**
+     * The privileged Shizuku helper connects here: its captured SIM-call audio is
+     * fanned out to the local web page, and the page's voice goes back to the helper
+     * to be played into the call.
+     */
+    private fun attachHelperAudioSocket(socket: Socket, input: InputStream, output: OutputStream, key: String) {
+        val accept = Base64.getEncoder().encodeToString(
+            MessageDigest.getInstance("SHA-1").digest((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toByteArray()),
+        )
+        output.write(
+            ("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                "Sec-WebSocket-Accept: $accept\r\n\r\n").toByteArray(Charsets.UTF_8),
+        )
+        output.flush()
+        helperClients.add(socket)
+        try {
+            while (running && !socket.isClosed) {
+                val b0 = input.read()
+                if (b0 < 0) break
+                val b1 = input.read()
+                if (b1 < 0) break
+                val opcode = b0 and 0x0F
+                val masked = (b1 and 0x80) != 0
+                var length = (b1 and 0x7F).toLong()
+                if (length == 126L) length = ((input.read() shl 8) or input.read()).toLong()
+                else if (length == 127L) {
+                    var value = 0L
+                    for (i in 0 until 8) value = (value shl 8) or input.read().toLong()
+                    length = value
+                }
+                val mask = if (masked) ByteArray(4).also { input.read(it) } else null
+                val payload = ByteArray(length.toInt().coerceIn(0, 1_000_000))
+                var read = 0
+                while (read < payload.size) {
+                    val n = input.read(payload, read, payload.size - read)
+                    if (n < 0) break
+                    read += n
+                }
+                if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
+                when (opcode) {
+                    0x2 -> {
+                        val frame = LocalProtocol.wsFrame(0x2, payload)
+                        for (client in audioClients) runCatching { client.getOutputStream().write(frame) }
+                    }
+                    0x8 -> break
+                    0x9 -> runCatching { output.write(LocalProtocol.wsFrame(0xA, payload)) }
+                    else -> {}
+                }
+            }
+        } catch (_: Exception) {
+            /* closed */
+        } finally {
+            helperClients.remove(socket)
+            runCatching { socket.close() }
+        }
+    }
 
     // ---- Local actions --------------------------------------------------------
 

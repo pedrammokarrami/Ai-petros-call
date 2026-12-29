@@ -608,6 +608,18 @@ export default function App() {
     const targetPhone = contact?.phone ?? phone;
     const chosenSim = sim || threads.find((t) => t.phone === targetPhone)?.sim;
 
+    // Warn before a call when this phone model is known to have one-way or failed call audio.
+    const modelCheck = device?.model
+      ? audioChecks.find((check) => check.model === device.model)
+      : undefined;
+    if (modelCheck && (modelCheck.result === 'one-way' || modelCheck.result === 'fail')) {
+      showToast(
+        modelCheck.result === 'one-way'
+          ? `Heads up: call audio on ${modelCheck.model} was one-way in the last check`
+          : `Heads up: call audio on ${modelCheck.model} failed the last check`,
+      );
+    }
+
     // The paired Android phone with the SIM places the real call (not when answering one),
     // with the number sealed once the E2E key is shared.
     if (dialOnPhone && targetPhone) {

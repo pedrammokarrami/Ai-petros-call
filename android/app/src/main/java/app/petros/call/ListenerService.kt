@@ -51,6 +51,7 @@ class ListenerService : Service() {
                 }
                 runCatching { Uploader.flush(applicationContext) }
                 runCatching { Commander.pollAndRun(applicationContext) }
+                runCatching { Helper.ensure(applicationContext) }
                 delay(2000)
             }
         }

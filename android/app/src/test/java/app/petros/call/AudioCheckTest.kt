@@ -18,7 +18,17 @@ class AudioCheckTest {
     @Test
     fun labelsEachVerdictForThePhoneAndTheWebApp() {
         assertEquals("Call audio works", AudioCheck.label("pass"))
+        assertEquals("Call audio is one-way", AudioCheck.label("one-way"))
         assertEquals("Call audio is quiet", AudioCheck.label("weak"))
         assertEquals("Call audio failed", AudioCheck.label("fail"))
+    }
+
+    @Test
+    fun classifiesTheTwoDirectionsOfATestCall() {
+        assertEquals("pass", AudioCheck.callVerdict(900.0, 800.0))
+        assertEquals("one-way", AudioCheck.callVerdict(900.0, 40.0))
+        assertEquals("one-way", AudioCheck.callVerdict(10.0, 600.0))
+        assertEquals("fail", AudioCheck.callVerdict(20.0, 30.0))
+        assertEquals("fail", AudioCheck.callVerdict(Double.NaN, 900.0))
     }
 }

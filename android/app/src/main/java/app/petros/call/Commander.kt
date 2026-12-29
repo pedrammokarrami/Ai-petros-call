@@ -140,6 +140,35 @@ object Commander {
         }
     }
 
+    /** Places a call chosen in the phone's own setup screen (the call-audio test call). */
+    fun placeTestCall(ctx: Context, rawPhone: String): Boolean {
+        val phone = rawPhone.trim()
+        if (phone.isEmpty() || !allowed(ctx, Manifest.permission.CALL_PHONE)) return false
+        return try {
+            val callId = "call-test-${System.currentTimeMillis()}"
+            CallTracker.beginOutgoing(ctx, callId, phone)
+            val uri = Uri.fromParts("tel", phone, null)
+            val telecom = ctx.getSystemService(TelecomManager::class.java)
+            if (telecom != null) {
+                telecom.placeCall(uri, Bundle())
+            } else {
+                ctx.startActivity(Intent(Intent.ACTION_CALL, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun endTestCall(ctx: Context) {
+        if (!allowed(ctx, Manifest.permission.ANSWER_PHONE_CALLS)) return
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ctx.getSystemService(TelecomManager::class.java)?.endCall()
+            }
+        }
+    }
+
     private fun dial(ctx: Context, command: Command) {
         val rawPhone = command.phone.trim()
         val decrypted = if (command.e2e) E2e.openText(ctx, rawPhone) else rawPhone

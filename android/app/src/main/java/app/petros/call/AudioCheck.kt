@@ -16,8 +16,23 @@ object AudioCheck {
         return "pass"
     }
 
+    /** RMS a real call's downlink/uplink must reach to count as heard on the other side. */
+    const val VOICE_RMS = 250.0
+
+    /** Verdict of a real test call: pass when both directions travelled, one-way when only one did. */
+    fun callVerdict(downlinkRms: Double, uplinkRms: Double): String {
+        val down = downlinkRms.isFinite() && downlinkRms >= VOICE_RMS
+        val up = uplinkRms.isFinite() && uplinkRms >= VOICE_RMS
+        return when {
+            down && up -> "pass"
+            down || up -> "one-way"
+            else -> "fail"
+        }
+    }
+
     fun label(result: String): String = when (result) {
         "pass" -> "Call audio works"
+        "one-way" -> "Call audio is one-way"
         "weak" -> "Call audio is quiet"
         else -> "Call audio failed"
     }

@@ -21,6 +21,7 @@ function simTitle(sim: DeviceSim): string {
 
 function resultLabel(result: string): string {
   if (result === 'pass') return 'Call audio works';
+  if (result === 'one-way') return 'Call audio is one-way';
   if (result === 'weak') return 'Call audio is quiet';
   return 'Call audio failed';
 }
@@ -192,14 +193,14 @@ export function PairingSheet({
                 className={`w-full rounded-2xl px-4 py-2.5 text-[12.5px] font-semibold flex items-center gap-2 ${
                   currentCheck.result === 'pass'
                     ? 'bg-[#34C759]/12 text-[#248A3D] dark:text-[#30D158]'
-                    : currentCheck.result === 'weak'
+                    : currentCheck.result === 'weak' || currentCheck.result === 'one-way'
                       ? 'bg-[#FF9500]/12 text-[#C93400] dark:text-[#FF9F0A]'
                       : 'bg-[#FF3B30]/12 text-[#D70015] dark:text-[#FF453A]'
                 }`}
               >
                 {currentCheck.result === 'pass' ? (
                   <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                ) : currentCheck.result === 'weak' ? (
+                ) : currentCheck.result === 'weak' || currentCheck.result === 'one-way' ? (
                   <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 ) : (
                   <XCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -238,12 +239,18 @@ export function PairingSheet({
                       className={`shrink-0 font-semibold ${
                         check.result === 'pass'
                           ? 'text-[#248A3D] dark:text-[#30D158]'
-                          : check.result === 'weak'
+                          : check.result === 'weak' || check.result === 'one-way'
                             ? 'text-[#C93400] dark:text-[#FF9F0A]'
                             : 'text-[#D70015] dark:text-[#FF453A]'
                       }`}
                     >
-                      {check.result === 'pass' ? 'passed' : check.result === 'weak' ? 'quiet' : 'failed'}
+                      {check.result === 'pass'
+                        ? 'passed'
+                        : check.result === 'one-way'
+                          ? 'one-way'
+                          : check.result === 'weak'
+                            ? 'quiet'
+                            : 'failed'}
                     </span>
                   </div>
                 ))}

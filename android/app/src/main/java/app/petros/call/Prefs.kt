@@ -146,6 +146,20 @@ object Prefs {
         sp(ctx).edit().putString("e2e_peer", peerKey).apply()
     }
 
+    // ---- privileged call-audio helper (Shizuku) -------------------------------
+
+    fun helperEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("helper_enabled", false)
+
+    fun setHelperEnabled(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean("helper_enabled", value).apply()
+    }
+
+    fun helperStatus(ctx: Context): String = sp(ctx).getString("helper_status", "") ?: ""
+
+    fun setHelperStatus(ctx: Context, value: String) {
+        sp(ctx).edit().putString("helper_status", value).apply()
+    }
+
     // ---- outbox -------------------------------------------------------------
 
     fun events(ctx: Context): List<EventRecord> {
