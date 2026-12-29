@@ -91,7 +91,13 @@ jobs:
       - name: Build the debug APK
         env:
           PETROS_VERSION_CODE: ${{ github.run_number }}
-        run: gradle -p android assembleDebug --no-daemon --stacktrace
+        run: |
+          set -eo pipefail
+          if ! gradle -p android assembleDebug --no-daemon --stacktrace > /tmp/gradle-build.log 2>&1; then
+            grep -nE "^e: |error:|Unresolved reference|Type mismatch|FAILURE" /tmp/gradle-build.log | tail -60 || true
+            exit 1
+          fi
+          tail -5 /tmp/gradle-build.log
 
       - name: Unit test the local server contract
         run: |
