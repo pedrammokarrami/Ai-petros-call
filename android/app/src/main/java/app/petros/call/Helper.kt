@@ -131,14 +131,24 @@ object Helper {
         }
     }
 
-    /** Opens Android's Developer options so the user can turn on Wireless debugging. */
+    /** Opens Wireless debugging (or Developer options on phones without a direct screen). */
     fun openWirelessDebugging(ctx: Context): Boolean {
         val candidates = listOf(
+            Intent("android.settings.WIRELESS_DEBUGGING_SETTINGS"),
+            Intent("com.android.settings.WIRELESS_DEBUGGING_SETTINGS"),
+            Intent().setComponent(
+                android.content.ComponentName(
+                    "com.android.settings",
+                    "com.android.settings.Settings\$WirelessDebuggingActivity",
+                ),
+            ),
             Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
             Intent(Settings.ACTION_SETTINGS),
         )
         for (intent in candidates) {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val resolved = runCatching { ctx.packageManager.resolveActivity(intent, 0) }.getOrNull()
+            if (resolved == null) continue
             if (runCatching { ctx.startActivity(intent) }.isSuccess) return true
         }
         return false

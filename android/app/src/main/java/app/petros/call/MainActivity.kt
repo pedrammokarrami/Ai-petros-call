@@ -171,6 +171,22 @@ private fun PetrosCallScreen() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) { revision++ }
 
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            QuickPair.showPrompt(ctx.applicationContext)
+            if (!Helper.openWirelessDebugging(ctx)) {
+                pairingMessage = "Open Settings → Developer options → Wireless debugging, then reply to the Petros Call notification with the code."
+            } else {
+                pairingMessage = "Reply with the 6-digit code right on the Petros Call notification — no need to leave Settings."
+            }
+        } else {
+            pairingMessage = "Allow notifications for Quick connect, or use the manual fields below."
+        }
+        revision++
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -439,6 +455,32 @@ private fun PetrosCallScreen() {
             val helperStatus = remember(revision) { Helper.statusText(ctx) }
             val helperBound = remember(revision) { Helper.isBound() }
             val adbPaired = remember(revision) { Prefs.adbPaired(ctx) }
+            Button(
+                onClick = {
+                    val needsPermission = android.os.Build.VERSION.SDK_INT >= 33 &&
+                        !granted(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    if (needsPermission) {
+                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        return@Button
+                    }
+                    QuickPair.showPrompt(ctx.applicationContext)
+                    if (!Helper.openWirelessDebugging(ctx)) {
+                        pairingMessage = "Open Settings → Developer options → Wireless debugging, then reply to the Petros Call notification with the code."
+                    } else {
+                        pairingMessage = "Reply with the 6-digit code on the Petros Call notification — no need to leave Settings."
+                    }
+                    revision++
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent),
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Quick connect (from notification)") }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Opens Wireless debugging and puts a Petros Call notification in the shade. Tap \"Pair device with pairing code\", pull the shade down and reply to the notification with the 6-digit code (add its port if asked, e.g. 123456 37291): it pairs and starts the helper by itself.",
+                color = Muted,
+                fontSize = 11.5.sp,
+            )
+            Spacer(Modifier.height(12.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,

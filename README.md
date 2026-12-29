@@ -143,6 +143,13 @@ or ends the call on the SIM.
   debugging screen. Custom Conscrypt is bundled so TLS 1.3 works on every OEM build. Phones
   without the helper keep the in-app microphone/speaker bridge. The helper is rebound
   automatically on boot, network changes and after Wireless debugging is re-enabled.
+  - **Quick connect from the notification.** The setup screen's "Quick connect" button opens
+    Wireless debugging and posts a Petros Call notification with an inline reply. While
+    Android's "Pair device with pairing code" popup stays open, the user pulls down the shade
+    and types the 6-digit code (optionally with its port, e.g. `123456 37291`) right in the
+    notification; a foreground service finds the port over mDNS (or uses the typed one), pairs,
+    connects and starts the helper, and reports the result in the shade. No app switching, no
+    port typing, no computer or extra app.
 - **Call-audio check.** Alongside the quick speaker/microphone loopback, the Android setup can
   place a real test call (number entered there), wait for it to be answered and let the helper
   measure both directions for a few seconds: `pass`, `one-way` (with which side was missing) or
