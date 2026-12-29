@@ -15,7 +15,7 @@ import kotlin.math.sqrt
  * VOICE_UPLINK and play the other phone's voice into the call. Phones where this
  * is not allowed keep using the in-app microphone and speaker bridge.
  */
-class HelperService : IHelperService.Stub() {
+class HelperService() : IHelperService.Stub() {
     @Volatile private var cloudUrl = ""
     @Volatile private var localUrl = ""
     @Volatile private var deviceId = ""
@@ -26,8 +26,6 @@ class HelperService : IHelperService.Stub() {
     private val sockets = CopyOnWriteArrayList<MiniWs>()
     private val playLock = Any()
     private var track: AudioTrack? = null
-
-    constructor()
 
     @Suppress("unused")
     constructor(context: Context) : this()

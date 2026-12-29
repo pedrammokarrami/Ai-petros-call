@@ -350,14 +350,10 @@ object BleLink {
                     val chunk = framed.copyOfRange(offset, end)
                     synchronized(this) {
                         runCatching {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                gattServer?.notifyCharacteristicChanged(device, characteristic, false, chunk, null)
-                            } else {
-                                @Suppress("DEPRECATION")
-                                characteristic.value = chunk
-                                @Suppress("DEPRECATION")
-                                gattServer?.notifyCharacteristicChanged(device, characteristic, false)
-                            }
+                            @Suppress("DEPRECATION")
+                            characteristic.value = chunk
+                            @Suppress("DEPRECATION")
+                            gattServer?.notifyCharacteristicChanged(device, characteristic, false)
                         }
                     }
                     runCatching { Thread.sleep(12) }

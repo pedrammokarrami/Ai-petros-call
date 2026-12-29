@@ -144,8 +144,8 @@ object Helper {
         val inCall = Prefs.activeCallId(app) != null && Prefs.activeCallAnswered(app)
         runCatching {
             if (inCall) {
-                if (!svc.isBridgeRunning) svc.startBridge()
-            } else if (svc.isBridgeRunning) {
+                if (!svc.isBridgeRunning()) svc.startBridge()
+            } else if (svc.isBridgeRunning()) {
                 svc.stopBridge()
             }
         }
@@ -167,7 +167,7 @@ object Helper {
         val svc = service ?: return null
         // The helper's own bridge and this measurement both want the call audio
         // capture: pause the bridge while measuring, then bring it back.
-        val wasRunning = runCatching { svc.isBridgeRunning }.getOrDefault(false)
+        val wasRunning = runCatching { svc.isBridgeRunning() }.getOrDefault(false)
         if (wasRunning) runCatching { svc.stopBridge() }
         Thread.sleep(300)
         val result = runCatching { svc.measureCall(durationMs) }.getOrNull()
