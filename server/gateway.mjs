@@ -117,6 +117,7 @@ export function normalizeCallEvent(body) {
     durationSec: Number.isFinite(Number(duration)) ? Number(duration) : undefined,
     contactName:
       typeof p.contactName === 'string' && p.contactName.trim() ? p.contactName.trim() : undefined,
+    e2e: p.e2e === true,
   };
 }
 
@@ -137,5 +138,6 @@ export function normalizeInbound(body) {
     text,
     receivedAt: p.receivedAt ?? p.date ?? p.timestamp ?? new Date().toISOString(),
     simNumber: p.simNumber,
+    e2e: p.e2e === true,
   };
 }

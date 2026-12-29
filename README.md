@@ -114,6 +114,20 @@ or ends the call on the SIM.
   `callaudio:report` (`{model, android, result: pass|weak|fail, rms}`). Results appear in
   `state.audioChecks` (latest per model) and in the web pairing sheet under "Call audio check",
   so a phone model where call audio fails is visible before relying on it.
+- **End-to-end encryption.** The Android app generates an ECDH P-256 key pair and publishes
+  its public key on register (`e2eKey`). The web client generates its own key pair, shares its
+  public key when pairing (`/api/pair {publicKey}`, or by scanning the pairing QR code on the
+  phone), derives an AES-256-GCM key (SHA-256 of the ECDH secret) and shows the same key
+  fingerprint as the phone's setup screen. Message bodies, call numbers, call commands and
+  live audio frames travel sealed (`e1.<iv>.<ciphertext>`, or `0xE1 || iv || ciphertext` for
+  audio); once both keys exist the relay rejects plaintext `/api/send`, `/api/call` and inbox
+  events and stores only the sealed text. A wrong key cannot decrypt on either side and is
+  reported instead of showing garbage.
+- **iPhone lock-screen calls (CallKit).** An incoming call pushes a PushKit VoIP notification
+  through the cloud server (`POST /api/voip/register` stores the iPhone's token; VoIP pushes
+  need the `APNS_*` provider key configured on the server). The iPhone app reports it to
+  CallKit, answers/ends/mutes through the Relay web view, and keeps call audio alive in the
+  background (`audio` + `voip` background modes).
 
 ## HTTP API
 

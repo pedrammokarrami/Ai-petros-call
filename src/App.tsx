@@ -23,6 +23,15 @@ import {
 import { findContactByPhone } from './utils/phoneLogic';
 import { CallAudio } from './utils/callAudio';
 import {
+  deriveKey,
+  ensureIdentity,
+  fingerprint,
+  isSealed,
+  openText,
+  sealText,
+  storePeerKey,
+} from './utils/e2e';
+import {
   baseUrlOf,
   buildCandidates,
   nextTransport,
@@ -38,7 +47,7 @@ import { RecentsView } from './components/RecentsView';
 import { MessagesView } from './components/MessagesView';
 import { ContactsView } from './components/ContactsView';
 import { KeypadView } from './components/KeypadView';
-import { UnlockScreen } from './components/UnlockScreen';
+import { UnlockScreen, type PairScan } from './components/UnlockScreen';
 import { PairingSheet } from './components/PairingSheet';
 import { ActiveCallOverlay, IncomingCallOverlay } from './components/CallOverlays';
 
@@ -79,8 +88,10 @@ export default function App() {
     localUrls?: string[];
     bluetoothUrls?: string[];
     sims?: DeviceSim[];
+    e2eKey?: string | null;
   } | null>(null);
   const [audioChecks, setAudioChecks] = useState<AudioCheck[]>([]);
+  const [e2eFingerprint, setE2eFingerprint] = useState('');
   const [pairingOpen, setPairingOpen] = useState(false);
   const [reloadKey, setReloadKey] = useState(0);
 
@@ -138,6 +149,22 @@ export default function App() {
   const phoneDialedRef = useRef(false);
   const nativeCallRef = useRef<(action: string, phone?: string) => void>(() => undefined);
   const nativeSessionRef = useRef('');
+  const e2eRef = useRef<{ key: CryptoKey; phoneKey: string; clientKey: string } | null>(null);
+  const decryptCacheRef = useRef(new Map<string, string>());
+  const snapshotSeqRef = useRef(0);
+
+  const notifyNativeCaller = (name: string, phone: string) => {
+    try {
+      const handler = (
+        window as unknown as {
+          webkit?: { messageHandlers?: { petros?: { postMessage: (value: unknown) => void } } };
+        }
+      ).webkit?.messageHandlers?.petros;
+      handler?.postMessage({ type: 'caller', name, phone });
+    } catch {
+      /* not inside the iPhone app */
+    }
+  };
 
   // The iPhone app hosts this page in a WKWebView: share the paired session token
   // with the native CallKit layer and let CallKit actions drive the call UI.
@@ -211,6 +238,73 @@ export default function App() {
     callAudioRef.current = null;
   };
 
+  // End-to-end encryption helpers: derive the session key from this browser's
+  // identity and the phone's public key, then open sealed message/call text.
+  const ensureE2e = async (phoneKey: string | null | undefined) => {
+    if (!phoneKey) {
+      e2eRef.current = null;
+      setE2eFingerprint('');
+      return null;
+    }
+    try {
+      const identity = await ensureIdentity();
+      const key = await deriveKey(identity, phoneKey);
+      e2eRef.current = { key, phoneKey, clientKey: identity.publicKey };
+      storePeerKey(phoneKey);
+      setE2eFingerprint(await fingerprint(identity.publicKey, phoneKey));
+      try {
+        await api.registerE2eKey(identity.publicKey);
+      } catch {
+        /* not paired yet; the session uploads its key once it is unlocked */
+      }
+      return e2eRef.current;
+    } catch {
+      e2eRef.current = null;
+      setE2eFingerprint('');
+      return null;
+    }
+  };
+
+  const decodeText = async (e2e: boolean | undefined, value: string): Promise<string> => {
+    if (!e2e || !isSealed(value)) return value;
+    const cached = decryptCacheRef.current.get(value);
+    if (cached !== undefined) return cached;
+    const key = e2eRef.current?.key;
+    if (!key) return 'Encrypted message (pair again to read)';
+    const plain = await openText(key, value);
+    if (plain === null) return 'Encrypted message (wrong key)';
+    if (decryptCacheRef.current.size > 2000) decryptCacheRef.current.clear();
+    decryptCacheRef.current.set(value, plain);
+    return plain;
+  };
+
+  const decodeThreads = async (list: MessageThread[]): Promise<MessageThread[]> => {
+    if (!Array.isArray(list) || !list.some((t) => t.messages.some((m) => m.e2e))) return list;
+    return Promise.all(
+      list.map(async (thread) => ({
+        ...thread,
+        messages: await Promise.all(
+          thread.messages.map(async (message) => ({
+            ...message,
+            text: await decodeText(message.e2e, message.text),
+          })),
+        ),
+      })),
+    );
+  };
+
+  const decodeCalls = async (list: ServerCallRecord[]): Promise<ServerCallRecord[]> => {
+    if (!list.some((call) => call.e2e)) return list;
+    return Promise.all(
+      list.map(async (call) => {
+        if (!call.e2e) return call;
+        const phone = await decodeText(true, call.phone);
+        const name = call.name === call.phone ? phone : await decodeText(true, call.name);
+        return { ...call, phone, name };
+      }),
+    );
+  };
+
   useEffect(() => {
     document.documentElement.classList.toggle('dark', darkMode);
   }, [darkMode]);
@@ -241,78 +335,105 @@ export default function App() {
 
     const applySnapshot = (snapshot: ServerSnapshot) => {
       if (cancelled || !Array.isArray(snapshot.threads)) return;
-      setLocked(false);
-      setThreads(snapshot.threads);
-      setDemoMode(Boolean(snapshot.demo));
-      setServerCalls(Array.isArray(snapshot.calls) ? snapshot.calls : []);
-      setContacts(contactsFromServer(snapshot.contacts));
-      setAudioChecks(Array.isArray(snapshot.audioChecks) ? snapshot.audioChecks : []);
-      if (snapshot.device) {
-        setDevice({
-          id: snapshot.device.id,
-          name: snapshot.device.name,
-          model: snapshot.device.model ?? null,
-          localUrls: snapshot.device.localUrls || [],
-          bluetoothUrls: snapshot.device.bluetoothUrls || [],
-          sims: snapshot.device.sims || [],
-        });
-      }
-      setActiveThreadId((current) => current ?? snapshot.threads[0]?.id ?? null);
-      if (snapshot.sendError) {
-        showToast(`SMS not sent: ${snapshot.sendError}`);
-      }
-      // The phone's live call state: rings the web phone and closes the overlay
-      // again when the call is answered elsewhere or ends on the phone.
-      const phoneCall = snapshot.activeCall ?? null;
-      if (phoneCall?.ringing && !activeCallRef.current && !incomingCallRef.current) {
-        const contact = findContactByPhone(contactsRef.current, phoneCall.phone);
-        phoneIncomingRef.current = true;
-        setIncomingCall({
-          contactId: contact?.id,
-          name: contact?.name ?? phoneCall.phone,
-          phone: contact?.phone ?? phoneCall.phone,
-          avatarUrl: contact?.avatarUrl,
-          avatarColor: contact?.avatarColor ?? '#007AFF',
-          routeMode: 'server-routed',
-          callKind: 'audio',
-          expanded: false,
-        });
-      }
-      if (
-        phoneCall &&
-        activeCallRef.current &&
-        sameNumber(phoneCall.phone, activeCallRef.current.phone)
-      ) {
-        phoneCallSeenRef.current = true;
-      }
-      if (!phoneCall) {
-        if (phoneIncomingRef.current && incomingCallRef.current) {
-          phoneIncomingRef.current = false;
-          setIncomingCall(null);
-        }
-        if (phoneCallSeenRef.current && activeCallRef.current) {
-          phoneCallSeenRef.current = false;
-          phoneDialedRef.current = false;
-          stopCallAudio();
-          setActiveCall(null);
-        }
-      }
-      if (snapshot.inboundCall) {
-        const call = snapshot.inboundCall;
-        if (call.direction === 'missed') {
-          showToast(`Missed call · ${call.phone}`);
-        }
-      }
-      if (snapshot.inbound) {
-        const { threadId, name, text } = snapshot.inbound;
-        setTypingThreadIds((curr) => ({ ...curr, [threadId]: false }));
-        if (typeof document !== 'undefined' && document.hidden) {
-          if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
-            new Notification(name, { body: text });
+      const seq = ++snapshotSeqRef.current;
+      void (async () => {
+        if (snapshot.device) {
+          const phoneKey = snapshot.device.e2eKey ?? null;
+          if ((phoneKey || '') !== (e2eRef.current?.phoneKey || '')) {
+            await ensureE2e(phoneKey);
           }
         }
-        showToast(`New message from ${name}`);
-      }
+        const threads = await decodeThreads(snapshot.threads);
+        const nextContacts = contactsFromServer(snapshot.contacts);
+        const calls = await decodeCalls(Array.isArray(snapshot.calls) ? snapshot.calls : []);
+        let phoneCall = snapshot.activeCall ?? null;
+        if (phoneCall?.phone && isSealed(phoneCall.phone)) {
+          phoneCall = { ...phoneCall, phone: await decodeText(true, phoneCall.phone) };
+        }
+        let inbound = snapshot.inbound;
+        if (inbound && isSealed(inbound.text)) {
+          inbound = { ...inbound, text: await decodeText(true, inbound.text) };
+        }
+        let inboundCall = snapshot.inboundCall;
+        if (inboundCall?.phone && isSealed(inboundCall.phone)) {
+          inboundCall = { ...inboundCall, phone: await decodeText(true, inboundCall.phone) };
+        }
+        if (cancelled || seq !== snapshotSeqRef.current) return;
+
+        setLocked(false);
+        setThreads(threads);
+        setDemoMode(Boolean(snapshot.demo));
+        setServerCalls(calls);
+        setContacts(nextContacts);
+        setAudioChecks(Array.isArray(snapshot.audioChecks) ? snapshot.audioChecks : []);
+        if (snapshot.device) {
+          setDevice({
+            id: snapshot.device.id,
+            name: snapshot.device.name,
+            model: snapshot.device.model ?? null,
+            localUrls: snapshot.device.localUrls || [],
+            bluetoothUrls: snapshot.device.bluetoothUrls || [],
+            sims: snapshot.device.sims || [],
+            e2eKey: snapshot.device.e2eKey ?? null,
+          });
+        }
+        setActiveThreadId((current) => current ?? threads[0]?.id ?? null);
+        if (snapshot.sendError) {
+          showToast(`SMS not sent: ${snapshot.sendError}`);
+        }
+        // The phone's live call state: rings the web phone and closes the overlay
+        // again when the call is answered elsewhere or ends on the phone.
+        if (phoneCall?.ringing && !activeCallRef.current && !incomingCallRef.current) {
+          const contact = findContactByPhone(nextContacts, phoneCall.phone);
+          const callerName = contact?.name ?? phoneCall.phone;
+          phoneIncomingRef.current = true;
+          notifyNativeCaller(callerName, phoneCall.phone);
+          setIncomingCall({
+            contactId: contact?.id,
+            name: callerName,
+            phone: contact?.phone ?? phoneCall.phone,
+            avatarUrl: contact?.avatarUrl,
+            avatarColor: contact?.avatarColor ?? '#007AFF',
+            routeMode: 'server-routed',
+            callKind: 'audio',
+            expanded: false,
+          });
+        }
+        if (
+          phoneCall &&
+          activeCallRef.current &&
+          sameNumber(phoneCall.phone, activeCallRef.current.phone)
+        ) {
+          phoneCallSeenRef.current = true;
+        }
+        if (!phoneCall) {
+          if (phoneIncomingRef.current && incomingCallRef.current) {
+            phoneIncomingRef.current = false;
+            setIncomingCall(null);
+          }
+          if (phoneCallSeenRef.current && activeCallRef.current) {
+            phoneCallSeenRef.current = false;
+            phoneDialedRef.current = false;
+            stopCallAudio();
+            setActiveCall(null);
+          }
+        }
+        if (inboundCall) {
+          if (inboundCall.direction === 'missed') {
+            showToast(`Missed call · ${inboundCall.phone}`);
+          }
+        }
+        if (inbound) {
+          const { threadId, name, text } = inbound;
+          setTypingThreadIds((curr) => ({ ...curr, [threadId]: false }));
+          if (typeof document !== 'undefined' && document.hidden) {
+            if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+              new Notification(name, { body: text });
+            }
+          }
+          showToast(`New message from ${name}`);
+        }
+      })();
     };
 
     const handleStatus = (isOnline: boolean) => {
@@ -487,9 +608,19 @@ export default function App() {
     const targetPhone = contact?.phone ?? phone;
     const chosenSim = sim || threads.find((t) => t.phone === targetPhone)?.sim;
 
-    // The paired Android phone with the SIM places the real call (not when answering one).
+    // The paired Android phone with the SIM places the real call (not when answering one),
+    // with the number sealed once the E2E key is shared.
     if (dialOnPhone && targetPhone) {
-      api.dial(targetPhone, contact?.name ?? name, chosenSim).catch(() => undefined);
+      void (async () => {
+        if (!e2eRef.current && device?.e2eKey) await ensureE2e(device.e2eKey);
+        const key = e2eRef.current?.key;
+        if (key) {
+          const sealed = await sealText(key, targetPhone);
+          await api.dial(sealed, contact?.name ?? name, chosenSim, true);
+        } else {
+          await api.dial(targetPhone, contact?.name ?? name, chosenSim);
+        }
+      })().catch(() => undefined);
     }
 
     phoneIncomingRef.current = false;
@@ -518,6 +649,7 @@ export default function App() {
       const audio = new CallAudio({
         deviceId: device.id,
         token: getToken(),
+        e2eKey: e2eRef.current?.key ?? null,
         onStatus: (label) => {
           setActiveCall((prev) => (prev ? { ...prev, audioRoute: label } : prev));
         },
@@ -670,7 +802,7 @@ export default function App() {
     setActiveThreadId(newId);
     api
       .openThread({ id: newId, name, phone, contactId })
-      .then((snapshot) => setThreads(snapshot.threads))
+      .then(async (snapshot) => setThreads(await decodeThreads(snapshot.threads)))
       .catch(() => showToast('Could not create the conversation'));
     return newId;
   };
@@ -743,20 +875,29 @@ export default function App() {
       timeoutsRef.current.push(t1, t2);
     }
 
-    api
-      .send(threadId, text, attachment, chosenSim)
-      .then((snapshot) => {
-        setThreads(snapshot.threads);
+    void (async () => {
+      try {
+        if (!e2eRef.current && device?.e2eKey) await ensureE2e(device.e2eKey);
+        const key = e2eRef.current?.key;
+        const sealed = key && text ? await sealText(key, text) : text;
+        const snapshot = await api.send(threadId, sealed, attachment, chosenSim, Boolean(key && text));
+        setThreads(await decodeThreads(snapshot.threads));
         if (Array.isArray(snapshot.audioChecks)) setAudioChecks(snapshot.audioChecks);
-      })
-      .catch(() => showToast('Message not sent — server unreachable'));
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 400) {
+          showToast('Message not sent — encryption key missing, pair again');
+        } else {
+          showToast('Message not sent — server unreachable');
+        }
+      }
+    })();
   };
 
   const handleSelectThreadSim = (threadId: string, sim: string) => {
     setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, sim } : t)));
     api
       .setThreadSim(threadId, sim)
-      .then((snapshot) => setThreads(snapshot.threads))
+      .then(async (snapshot) => setThreads(await decodeThreads(snapshot.threads)))
       .catch(() => showToast('Could not save the SIM choice'));
   };
 
@@ -785,11 +926,30 @@ export default function App() {
     }
   };
 
-  const handleUnlock = async (code: string) => {
+  const handleUnlock = async (code: string, scan?: PairScan) => {
     try {
-      const pair = await api.pair(code);
+      const identity = await ensureIdentity();
+      const pair = await api.pair(code, {
+        deviceId: scan?.deviceId,
+        publicKey: identity.publicKey,
+      });
       setToken(pair.token);
       const snapshot = await api.state();
+      const phoneKey = snapshot.device?.e2eKey ?? pair.phoneKey ?? null;
+      if (scan?.key && phoneKey && scan.key !== phoneKey) {
+        setUnlockError('The QR code encryption key does not match the phone. Scan a fresh code.');
+        throw new Error('qr key mismatch');
+      }
+      const peerKey = phoneKey ?? scan?.key ?? null;
+      if (peerKey) {
+        const key = await deriveKey(identity, peerKey);
+        e2eRef.current = { key, phoneKey: peerKey, clientKey: identity.publicKey };
+        storePeerKey(peerKey);
+        setE2eFingerprint(await fingerprint(identity.publicKey, peerKey));
+      } else {
+        e2eRef.current = null;
+        setE2eFingerprint('');
+      }
       setUnlockError(null);
       setUnlockHint(null);
       setDevice({
@@ -799,10 +959,11 @@ export default function App() {
         localUrls: snapshot.device?.localUrls || [],
         bluetoothUrls: snapshot.device?.bluetoothUrls || [],
         sims: snapshot.device?.sims || [],
+        e2eKey: snapshot.device?.e2eKey ?? peerKey,
       });
       setAudioChecks(Array.isArray(snapshot.audioChecks) ? snapshot.audioChecks : []);
       setLocked(false);
-      setThreads(snapshot.threads);
+      setThreads(await decodeThreads(snapshot.threads));
       setDemoMode(Boolean(snapshot.demo));
       setReloadKey((k) => k + 1);
       notifyNativeSession();
@@ -813,7 +974,7 @@ export default function App() {
         setUnlockError('Too many wrong tries. Wait a few minutes and try again.');
       } else if (err instanceof ApiError && err.status === 400) {
         setUnlockError('Enter all 6 digits of the code shown on your phone.');
-      } else {
+      } else if (!(err instanceof Error && err.message === 'qr key mismatch')) {
         setUnlockError('Server unreachable. Try again in a moment.');
       }
       throw err;
@@ -832,6 +993,10 @@ export default function App() {
     setServerCalls([]);
     setActiveThreadId(null);
     setDevice(null);
+    e2eRef.current = null;
+    decryptCacheRef.current.clear();
+    storePeerKey('');
+    setE2eFingerprint('');
     setPairingOpen(false);
     setUnlockError(null);
     setUnlockHint(hint);
@@ -1009,7 +1174,7 @@ export default function App() {
                 );
                 api
                   .togglePin(id)
-                  .then((snapshot) => setThreads(snapshot.threads))
+                  .then(async (snapshot) => setThreads(await decodeThreads(snapshot.threads)))
                   .catch(() => showToast('Could not update the pin'));
               }}
               onDeleteThread={(id) => {
@@ -1017,7 +1182,7 @@ export default function App() {
                 if (activeThreadId === id) setActiveThreadId(null);
                 api
                   .deleteThread(id)
-                  .then((snapshot) => setThreads(snapshot.threads))
+                  .then(async (snapshot) => setThreads(await decodeThreads(snapshot.threads)))
                   .catch(() => showToast('Could not delete the conversation'));
               }}
               onStartNewThread={openOrCreateThread}
@@ -1084,6 +1249,7 @@ export default function App() {
           localUrls={device?.localUrls || []}
           sims={device?.sims || []}
           audioChecks={audioChecks}
+          e2eFingerprint={e2eFingerprint}
           onPairAgain={() =>
             void closeSession('Ready for a new phone. Enter the fresh 6-digit code shown there.')
           }

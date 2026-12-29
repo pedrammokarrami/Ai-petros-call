@@ -146,6 +146,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     };
     if (message.status) msg.status = message.status;
     if (message.attachment) msg.attachment = message.attachment;
+    if (message.e2e) msg.e2e = true;
     thread.messages.push(msg);
     if (msg.timestamp) thread.lastTimestamp = msg.timestamp;
     if (unread) thread.unreadCount = (thread.unreadCount || 0) + 1;
@@ -201,6 +202,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     bluetoothUrls,
     sims,
     model,
+    e2eKey,
   }) {
     if (!token) return null;
     const devices = load().devices;
@@ -215,6 +217,7 @@ export function createStore({ dataDir, seed, logger = console }) {
       ...(bluetoothUrls ? { bluetoothUrls } : {}),
       ...(Array.isArray(sims) ? { sims } : {}),
       ...(model ? { model } : {}),
+      ...(e2eKey ? { e2eKey } : {}),
     };
     if (existing) {
       Object.assign(existing, details, { seenAt: new Date().toISOString() });
@@ -351,7 +354,7 @@ export function createStore({ dataDir, seed, logger = console }) {
 
   // ---- paired web sessions --------------------------------------------------
 
-  function createSession(deviceId, name) {
+  function createSession(deviceId, name, clientKey) {
     const s = load();
     const now = Date.now();
     const maxAgeMs = 90 * 24 * 3600 * 1000;
@@ -360,11 +363,29 @@ export function createStore({ dataDir, seed, logger = console }) {
       token: randomUUID().replace(/-/g, '') + randomUUID().replace(/-/g, ''),
       deviceId,
       name: name || '',
+      ...(clientKey ? { clientKey } : {}),
       createdAt: new Date(now).toISOString(),
     };
     s.sessions.push(session);
     save();
     return session;
+  }
+
+  // The web client uploads its E2E public key after pairing; the phone picks it up
+  // on its next poll and derives the same AES-GCM session key.
+  function updateSessionKey(token, clientKey) {
+    const session = getSession(token);
+    if (!session || !clientKey) return null;
+    session.clientKey = clientKey;
+    save();
+    return session;
+  }
+
+  function latestClientKey(deviceId) {
+    const sessions = load().sessions.filter((session) => session.deviceId === deviceId && session.clientKey);
+    if (!sessions.length) return null;
+    sessions.sort((a, b) => Date.parse(a.createdAt || 0) - Date.parse(b.createdAt || 0));
+    return sessions[sessions.length - 1].clientKey;
   }
 
   function getSession(token) {
@@ -389,7 +410,18 @@ export function createStore({ dataDir, seed, logger = console }) {
 
   // Incoming calls reported by the Android app: a "call:incoming" event opens the
   // record and a "call:ended" event closes it as answered or missed.
-  function recordCall({ callId, phone, name, startedAt, endedAt, answered, durationSec, deviceId, direction }) {
+  function recordCall({
+    callId,
+    phone,
+    name,
+    startedAt,
+    endedAt,
+    answered,
+    durationSec,
+    deviceId,
+    direction,
+    e2e,
+  }) {
     const s = load();
     let entry = callId ? s.calls.find((c) => c.id === callId) : null;
     if (!entry) {
@@ -403,11 +435,13 @@ export function createStore({ dataDir, seed, logger = console }) {
         answered: false,
         durationSec: 0,
       };
+      if (e2e) entry.e2e = true;
       s.calls.unshift(entry);
     } else {
       if (name) entry.name = name;
       if (deviceId && !entry.deviceId) entry.deviceId = deviceId;
       if (direction) entry.direction = direction;
+      if (e2e) entry.e2e = true;
     }
     if (endedAt !== undefined || answered !== undefined || durationSec !== undefined) {
       entry.endedAt = endedAt || new Date().toISOString();
@@ -492,7 +526,7 @@ export function createStore({ dataDir, seed, logger = console }) {
 
   // The web app can ask the phone to send an SMS or place a call. A command waits
   // in the queue until the phone polls for it, then the phone reports the result.
-  function enqueueCommand({ deviceId, kind, phone, text, threadId, messageId, callId, sim }) {
+  function enqueueCommand({ deviceId, kind, phone, text, threadId, messageId, callId, sim, e2e }) {
     const s = load();
     if (!Array.isArray(s.commands)) s.commands = [];
     const command = {
@@ -508,6 +542,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (messageId) command.messageId = messageId;
     if (callId) command.callId = callId;
     if (sim) command.sim = sim;
+    if (e2e) command.e2e = true;
     s.commands.push(command);
     if (s.commands.length > 300) {
       const finished = s.commands.filter((c) => c.status === 'done' || c.status === 'failed');
@@ -536,6 +571,7 @@ export function createStore({ dataDir, seed, logger = console }) {
       ...(command.text !== undefined ? { text: command.text } : {}),
       ...(command.callId ? { callId: command.callId } : {}),
       ...(command.sim ? { sim: command.sim } : {}),
+      ...(command.e2e ? { e2e: true } : {}),
     }));
   }
 
@@ -656,6 +692,8 @@ export function createStore({ dataDir, seed, logger = console }) {
     getDevice,
     createSession,
     getSession,
+    updateSessionKey,
+    latestClientKey,
     deleteSession,
     listCalls,
     recordCall,

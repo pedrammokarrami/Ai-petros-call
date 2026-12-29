@@ -29,7 +29,6 @@ object HistorySync {
     }
 
     fun sync(ctx: Context): Boolean {
-        val smsOk = runCatching { syncSms(ctx) }.getOrDefault(false)
         val callsOk = runCatching { syncCalls(ctx) }.getOrDefault(false)
         val contactsOk = if (
             ContextCompat.checkSelfPermission(ctx, Manifest.permission.READ_CONTACTS) ==
@@ -39,9 +38,17 @@ object HistorySync {
         } else {
             true
         }
-        if (smsOk && callsOk && contactsOk) {
+        val baseOk = callsOk && contactsOk
+        // SMS bodies are only uploaded once the web client's E2E key is known, so the
+        // relay never stores readable message bodies for a paired device.
+        val keyReady = E2e.hasPeer(ctx)
+        val smsOk = if (keyReady) runCatching { syncSms(ctx) }.getOrDefault(false) else false
+        if (baseOk && (smsOk || !keyReady)) {
             Prefs.setLastHistorySync(ctx, System.currentTimeMillis())
-            Prefs.setLastResult(ctx, "History synced")
+            Prefs.setLastResult(
+                ctx,
+                if (keyReady) "History synced" else "History synced (SMS waits for the web app key)",
+            )
             return true
         }
         Prefs.setLastResult(ctx, "History sync will retry")
@@ -117,14 +124,15 @@ object HistorySync {
                 val date = cursor.getLong(dateIndex)
                 // Same id the live receiver builds, so a message delivered live is not stored twice.
                 val messageId = "$date-$address-${body.hashCode()}"
-                rows.add(
-                    JSONObject()
-                        .put("id", messageId)
-                        .put("sender", address)
-                        .put("message", body)
-                        .put("at", date)
-                        .put("direction", direction)
-                )
+                val sealed = E2e.sealText(ctx, body)
+                val entry = JSONObject()
+                    .put("id", messageId)
+                    .put("sender", address)
+                    .put("message", sealed ?: body)
+                    .put("at", date)
+                    .put("direction", direction)
+                if (sealed != null) entry.put("e2e", true)
+                rows.add(entry)
                 if (rows.size > MAX_SMS) rows.removeAt(0)
             }
         }

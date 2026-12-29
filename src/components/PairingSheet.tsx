@@ -8,6 +8,7 @@ interface PairingSheetProps {
   localUrls?: string[];
   sims?: DeviceSim[];
   audioChecks?: AudioCheck[];
+  e2eFingerprint?: string;
   onPairAgain: () => void;
   onUnpair: () => void;
   onClose: () => void;
@@ -31,6 +32,7 @@ export function PairingSheet({
   localUrls = [],
   sims = [],
   audioChecks = [],
+  e2eFingerprint = '',
   onPairAgain,
   onUnpair,
   onClose,
@@ -107,6 +109,31 @@ export function PairingSheet({
             Unpairing signs this browser out of the phone. To link again, type the 6-digit code shown
             in the Android app.
           </p>
+
+          <div
+            data-testid="e2e-fingerprint"
+            className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-1.5 text-center"
+          >
+            <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2]">
+              End-to-end encryption
+            </div>
+            {e2eFingerprint ? (
+              <>
+                <div className="font-mono-tabular text-[13px] font-semibold tracking-wide text-[#1C1C1E] dark:text-[#F2F2F7]">
+                  {e2eFingerprint}
+                </div>
+                <p className="text-[11px] text-[#636366] dark:text-[#AEAEB2] leading-snug">
+                  Compare this key fingerprint with the one shown in the Android app. Messages, call
+                  numbers and call audio are sealed with this key; the relay only forwards them
+                  encrypted.
+                </p>
+              </>
+            ) : (
+              <p className="text-[12px] text-[#636366] dark:text-[#AEAEB2] leading-snug">
+                No encryption key shared yet. Pair again (or scan the QR code) to exchange keys.
+              </p>
+            )}
+          </div>
 
           {sims.length > 0 && (
             <div

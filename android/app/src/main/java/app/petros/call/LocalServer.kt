@@ -81,6 +81,7 @@ object LocalServer {
         running = true
         val app = ctx.applicationContext
         appContext = app
+        AudioBridge.appContext = app
         acceptThread = Thread({
             try {
                 val socket = ServerSocket()
@@ -193,6 +194,16 @@ object LocalServer {
                 respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
             }
             "deleteCall" -> respondText(output, 200, "application/json; charset=utf-8", buildState(ctx))
+            "e2eKey" -> {
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                val publicKey = json?.optString("publicKey").orEmpty().trim()
+                if (publicKey.length in 80..130 && publicKey.matches(Regex("^[A-Za-z0-9_-]+$"))) {
+                    E2e.setPeer(ctx, publicKey)
+                    respondJson(output, 200, JSONObject().put("ok", true).put("fingerprint", E2e.fingerprint(ctx)))
+                } else {
+                    respondJson(output, 400, JSONObject().put("ok", false).put("error", "invalid public key"))
+                }
+            }
             "audio" -> respondText(output, 400, "text/plain; charset=utf-8", "WebSocket upgrade required")
             "logout" -> respondJson(output, 200, JSONObject().put("ok", true))
             "unknownApi" -> respondJson(output, 404, JSONObject().put("ok", false).put("error", "unknown endpoint"))
@@ -655,6 +666,7 @@ object LocalServer {
                     .put("name", Prefs.deviceName(ctx))
                     .put("platform", "android")
                     .put("model", Build.MODEL.orEmpty())
+                    .put("e2eKey", E2e.publicKey(ctx))
                     .put("localUrls", urls)
                     .put("bluetoothUrls", btUrls)
                     .put("sims", Sims.json(ctx)),

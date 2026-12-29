@@ -1855,3 +1855,232 @@ test('an incoming call rings the paired iPhone through a PushKit VoIP push', asy
     await s.stop();
   }
 });
+
+test('paired devices exchange ECDH keys and the relay only forwards sealed messages, calls and commands', async () => {
+  const s = await startServer({ PAIR_CODE: '999999' });
+  const secret = '8'.repeat(32);
+  const deviceId = 'android-e2e1';
+  const b64url = (buf) => Buffer.from(buf).toString('base64url');
+  const phone = crypto.createECDH('prime256v1');
+  phone.generateKeys();
+  const web = crypto.createECDH('prime256v1');
+  web.generateKeys();
+  const phonePub = b64url(phone.getPublicKey());
+  const webPub = b64url(web.getPublicKey());
+  const sharedWeb = crypto.createHash('sha256').update(web.computeSecret(phone.getPublicKey())).digest();
+  const sharedPhone = crypto.createHash('sha256').update(phone.computeSecret(web.getPublicKey())).digest();
+  assert.deepEqual([...sharedWeb], [...sharedPhone], 'both sides derive the same key');
+  const seal = (key, plain) => {
+    const iv = crypto.randomBytes(12);
+    const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+    const ct = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final(), cipher.getAuthTag()]);
+    return `e1.${b64url(iv)}.${b64url(ct)}`;
+  };
+  const open = (key, sealed) => {
+    const parts = sealed.split('.');
+    assert.equal(parts[0], 'e1');
+    const data = Buffer.from(parts[2], 'base64url');
+    const iv = Buffer.from(parts[1], 'base64url');
+    const tag = data.subarray(data.length - 16);
+    const ct = data.subarray(0, data.length - 16);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(ct), decipher.final()]).toString('utf8');
+  };
+  const signDevice = (body) => {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature = crypto.createHmac('sha256', secret).update(body).update(timestamp).digest('hex');
+    return { 'content-type': 'application/json', 'x-timestamp': timestamp, 'x-signature': signature };
+  };
+  try {
+    await fetch(`${s.base}/api/pair/register`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ deviceId, secret, name: 'Sealed phone', e2eKey: phonePub }),
+    });
+    const badKey = await fetch(`${s.base}/api/pair`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ code: pairCode(secret), publicKey: 'short' }),
+    });
+    assert.equal(badKey.status, 400, 'an invalid public key is rejected');
+
+    const pair = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret), deviceId, publicKey: webPub }),
+      })
+    ).json();
+    assert.equal(pair.phoneKey, phonePub, 'the web client receives the phone public key');
+    const auth = { authorization: `Bearer ${pair.token}`, 'content-type': 'application/json' };
+
+    const opened = await (
+      await fetch(`${s.base}/api/threads`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ name: 'Sealed chat', phone: '+15559000001' }),
+      })
+    ).json();
+    const threadId = opened.threads[0].id;
+
+    // Plaintext is rejected once both keys exist; a sealed body is stored and relayed as-is.
+    const plaintextSend = await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ threadId, text: 'readable secret' }),
+    });
+    assert.equal(plaintextSend.status, 400);
+    assert.match((await plaintextSend.json()).error, /encrypted/);
+    const sealedText = seal(sharedWeb, 'sealed hello');
+    const sent = await fetch(`${s.base}/api/send`, {
+      method: 'POST',
+      headers: auth,
+      body: JSON.stringify({ threadId, text: sealedText, e2e: true }),
+    });
+    assert.equal(sent.status, 200);
+    const afterSend = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    const stored = afterSend.threads.find((t) => t.id === threadId).messages.at(-1);
+    assert.equal(stored.text, sealedText);
+    assert.equal(stored.e2e, true);
+    assert.equal(JSON.stringify(afterSend).includes('sealed hello'), false, 'the server never sees the plaintext');
+
+    assert.equal(
+      (await fetch(`${s.base}/api/call`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ phone: '+15559000001' }),
+      })).status,
+      400,
+      'calls need a sealed number too',
+    );
+    const sealedPhone = seal(sharedWeb, '+15559000001');
+    assert.equal(
+      (await fetch(`${s.base}/api/call`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ phone: sealedPhone, e2e: true }),
+      })).status,
+      200,
+    );
+
+    const bodyPoll = JSON.stringify({ deviceId });
+    const poll = await (
+      await fetch(`${s.base}/api/commands/poll`, {
+        method: 'POST',
+        headers: signDevice(bodyPoll),
+        body: bodyPoll,
+      })
+    ).json();
+    assert.equal(poll.peerKey, webPub, 'the phone receives the web client public key');
+    const sms = poll.commands.find((c) => c.kind === 'sms');
+    assert.equal(sms.text, sealedText);
+    assert.equal(sms.e2e, true);
+    assert.equal(open(sharedPhone, sms.text), 'sealed hello');
+    const call = poll.commands.find((c) => c.kind === 'call');
+    assert.equal(call.e2e, true);
+    assert.equal(open(sharedPhone, call.phone), '+15559000001');
+
+    // A wrong key cannot open the sealed body, and plaintext from the phone is rejected now.
+    const wrong = crypto.createECDH('prime256v1');
+    wrong.generateKeys();
+    const wrongKey = crypto.createHash('sha256').update(wrong.computeSecret(phone.getPublicKey())).digest();
+    assert.throws(() => open(wrongKey, sealedText), 'a wrong key must fail to decrypt');
+    const plainBody = JSON.stringify({
+      event: 'sms:received',
+      deviceId,
+      payload: { messageId: 'e2e-in-1', sender: '+15551110000', message: 'plain incoming' },
+    });
+    const plainIn = await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(plainBody), body: plainBody });
+    assert.equal(plainIn.status, 400);
+    const sealedInbound = seal(sharedPhone, 'secret incoming');
+    const inBody = JSON.stringify({
+      event: 'sms:received',
+      deviceId,
+      payload: { messageId: 'e2e-in-2', sender: '+15551110000', message: sealedInbound, e2e: true },
+    });
+    const sealedRes = await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(inBody), body: inBody });
+    assert.equal(sealedRes.status, 200);
+    const badBody = JSON.stringify({
+      event: 'sms:received',
+      deviceId,
+      payload: { messageId: 'e2e-in-3', sender: '+15551110000', message: 'e1.bad', e2e: true },
+    });
+    assert.equal(
+      (await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(badBody), body: badBody })).status,
+      400,
+      'a malformed sealed body is rejected',
+    );
+
+    const sealedNumber = seal(sharedPhone, '+15551234567');
+    const callBody = JSON.stringify({
+      event: 'call:incoming',
+      deviceId,
+      payload: {
+        callId: 'call-e2e-1',
+        number: sealedNumber,
+        e2e: true,
+        startedAt: new Date().toISOString(),
+        direction: 'incoming',
+      },
+    });
+    assert.equal(
+      (await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(callBody), body: callBody })).status,
+      200,
+    );
+    const sealedState = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
+    const sealedCall = sealedState.calls.find((c) => c.id === 'call-e2e-1');
+    assert.equal(sealedCall.e2e, true);
+    assert.equal(sealedCall.phone, sealedNumber);
+    assert.equal(open(sharedWeb, sealedCall.phone), '+15551234567');
+    const plainCallEnd = JSON.stringify({
+      event: 'call:ended',
+      deviceId,
+      payload: { callId: 'call-e2e-1', number: '+15551234567', answered: true, durationSec: 2 },
+    });
+    assert.equal(
+      (await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(plainCallEnd), body: plainCallEnd })).status,
+      400,
+    );
+    const sealedEnd = JSON.stringify({
+      event: 'call:ended',
+      deviceId,
+      payload: { callId: 'call-e2e-1', number: sealedNumber, e2e: true, answered: true, durationSec: 2 },
+    });
+    assert.equal(
+      (await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(sealedEnd), body: sealedEnd })).status,
+      200,
+    );
+
+    // A session that paired without a key can upload it later.
+    const web2 = crypto.createECDH('prime256v1');
+    web2.generateKeys();
+    const web2Pub = b64url(web2.getPublicKey());
+    const pair2 = await (
+      await fetch(`${s.base}/api/pair`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ code: pairCode(secret) }),
+      })
+    ).json();
+    assert.equal(pair2.phoneKey, phonePub);
+    assert.equal(
+      (await fetch(`${s.base}/api/e2e/key`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${pair2.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ publicKey: web2Pub }),
+      })).status,
+      200,
+    );
+    const poll2 = await (
+      await fetch(`${s.base}/api/commands/poll`, {
+        method: 'POST',
+        headers: signDevice(bodyPoll),
+        body: bodyPoll,
+      })
+    ).json();
+    assert.equal(poll2.peerKey, web2Pub);
+  } finally {
+    await s.stop();
+  }
+});

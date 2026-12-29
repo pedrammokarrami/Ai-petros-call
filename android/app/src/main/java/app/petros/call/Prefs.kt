@@ -130,6 +130,22 @@ object Prefs {
             .apply()
     }
 
+    // ---- end-to-end encryption ------------------------------------------------
+
+    fun e2ePrivate(ctx: Context): String = sp(ctx).getString("e2e_private", "") ?: ""
+
+    fun e2ePublic(ctx: Context): String = sp(ctx).getString("e2e_public", "") ?: ""
+
+    fun setE2eIdentity(ctx: Context, privateKey: String, publicKey: String) {
+        sp(ctx).edit().putString("e2e_private", privateKey).putString("e2e_public", publicKey).apply()
+    }
+
+    fun e2ePeer(ctx: Context): String = sp(ctx).getString("e2e_peer", "") ?: ""
+
+    fun setE2ePeer(ctx: Context, peerKey: String) {
+        sp(ctx).edit().putString("e2e_peer", peerKey).apply()
+    }
+
     // ---- outbox -------------------------------------------------------------
 
     fun events(ctx: Context): List<EventRecord> {

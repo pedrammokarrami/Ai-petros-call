@@ -36,12 +36,16 @@ object AudioBridge {
     /** Frames captured from the call microphone also go to a web page on the local network. */
     @Volatile var localSink: ((ByteArray) -> Unit)? = null
 
+    /** Application context used to seal and open audio frames with the shared E2E key. */
+    @Volatile var appContext: Context? = null
+
     fun playLocal(data: ByteArray) = play(data)
 
     @Synchronized
     fun start(ctx: Context, callId: String) {
         if (running) return
         val app = ctx.applicationContext
+        appContext = app
         userAgentUrl = audioUrl(app)
         running = true
         routeAudio(app)
@@ -207,8 +211,9 @@ object AudioBridge {
                     bytes[index++] = (value and 0xFF).toByte()
                     bytes[index++] = ((value shr 8) and 0xFF).toByte()
                 }
-                socket?.sendBinary(bytes, index)
-                localSink?.invoke(bytes.copyOf(index))
+                val frame = E2e.sealFrame(app, bytes.copyOf(index))
+                socket?.sendBinary(frame, frame.size)
+                localSink?.invoke(frame)
             }
         } catch (_: Exception) {
             // call ended
@@ -221,6 +226,9 @@ object AudioBridge {
 
     private fun play(data: ByteArray) {
         if (!running || data.isEmpty()) return
+        val ctx = appContext
+        val pcm = if (ctx != null) (E2e.openFrame(ctx, data) ?: return) else data
+        if (pcm.isEmpty()) return
         synchronized(playLock) {
             var player = track
             if (player == null) {
@@ -253,7 +261,7 @@ object AudioBridge {
                 track = player
                 runCatching { player?.play() }
             }
-            runCatching { player?.write(data, 0, data.size) }
+            runCatching { player?.write(pcm, 0, pcm.size) }
         }
     }
 }

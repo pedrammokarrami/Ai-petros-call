@@ -19,11 +19,13 @@ class SmsReceiver : BroadcastReceiver() {
             val body = parts.joinToString("") { it.messageBody ?: "" }
             val timestamp = parts.firstOrNull()?.timestampMillis ?: System.currentTimeMillis()
             val messageId = "$timestamp-$sender-${body.hashCode()}"
+            val sealed = E2e.sealText(context, body)
             val payload = JSONObject()
                 .put("messageId", messageId)
                 .put("sender", sender)
-                .put("message", body)
+                .put("message", sealed ?: body)
                 .put("receivedAt", TimeUtil.iso(timestamp))
+            if (sealed != null) payload.put("e2e", true)
             val envelope = JSONObject()
                 .put("id", "evt_${UUID.randomUUID().toString().take(8)}")
                 .put("event", "sms:received")

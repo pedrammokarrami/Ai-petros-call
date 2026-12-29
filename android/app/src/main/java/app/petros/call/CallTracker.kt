@@ -19,6 +19,17 @@ object CallTracker {
         }
     }
 
+    /** Seals the phone number when the web client has shared its E2E public key. */
+    private fun putNumber(ctx: Context, payload: JSONObject, phone: String) {
+        val sealed = E2e.sealText(ctx, phone)
+        if (sealed != null) {
+            payload.put("number", sealed)
+            payload.put("e2e", true)
+        } else {
+            payload.put("number", phone)
+        }
+    }
+
     private fun onRinging(ctx: Context, number: String?) {
         if (Prefs.activeCallId(ctx) != null) return
         val callId = "call-${UUID.randomUUID().toString().take(8)}"
@@ -27,9 +38,9 @@ object CallTracker {
         Prefs.beginActiveCall(ctx, callId, phone, startedAt, "incoming")
         val payload = JSONObject()
             .put("callId", callId)
-            .put("number", phone)
             .put("startedAt", startedAt)
             .put("direction", "incoming")
+        putNumber(ctx, payload, phone)
         val envelope = JSONObject()
             .put("id", "evt_${UUID.randomUUID().toString().take(8)}")
             .put("event", "call:incoming")
@@ -48,9 +59,9 @@ object CallTracker {
         Prefs.beginActiveCall(ctx, callId, phone, startedAt, "outgoing")
         val payload = JSONObject()
             .put("callId", callId)
-            .put("number", phone)
             .put("startedAt", startedAt)
             .put("direction", "outgoing")
+        putNumber(ctx, payload, phone)
         val envelope = JSONObject()
             .put("id", "evt_${UUID.randomUUID().toString().take(8)}")
             .put("event", "call:outgoing")
@@ -82,12 +93,12 @@ object CallTracker {
 
         val payload = JSONObject()
             .put("callId", callId)
-            .put("number", phone)
             .put("startedAt", startedAt)
             .put("endedAt", endedAt)
             .put("answered", answered)
             .put("durationSec", durationSec)
             .put("direction", Prefs.activeCallDirection(ctx))
+        putNumber(ctx, payload, phone)
         val envelope = JSONObject()
             .put("id", "evt_${UUID.randomUUID().toString().take(8)}")
             .put("event", "call:ended")

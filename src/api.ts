@@ -34,6 +34,7 @@ export interface ServerSnapshot {
     localUrls?: string[];
     bluetoothUrls?: string[];
     sims?: DeviceSim[];
+    e2eKey?: string | null;
   } | null;
   activeCall?: {
     callId: string;
@@ -53,6 +54,7 @@ export interface PairResult {
   token: string;
   deviceId: string;
   name: string;
+  phoneKey?: string | null;
 }
 
 export interface ThreadDraft {
@@ -130,23 +132,31 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   state: () => call<ServerSnapshot>('state'),
-  pair: (code: string) =>
-    call<PairResult>('pair', { method: 'POST', body: JSON.stringify({ code }) }),
+  pair: (code: string, options?: { deviceId?: string; publicKey?: string }) =>
+    call<PairResult>('pair', {
+      method: 'POST',
+      body: JSON.stringify({ code, deviceId: options?.deviceId, publicKey: options?.publicKey }),
+    }),
+  registerE2eKey: (publicKey: string) =>
+    call<{ ok: boolean }>('e2e/key', {
+      method: 'POST',
+      body: JSON.stringify({ publicKey }),
+    }),
   logout: () => call<{ ok: boolean }>('pair/logout', { method: 'POST', body: '{}' }),
-  dial: (phone: string, name?: string, sim?: string) =>
+  dial: (phone: string, name?: string, sim?: string, e2e?: boolean) =>
     call<{ ok: boolean; queued?: boolean; commandId?: string }>('call', {
       method: 'POST',
-      body: JSON.stringify({ phone, name, sim }),
+      body: JSON.stringify({ phone, name, sim, ...(e2e ? { e2e: true } : {}) }),
     }),
   callAction: (action: 'answer' | 'end', phone?: string) =>
     call<{ ok: boolean; queued?: boolean }>('call/action', {
       method: 'POST',
       body: JSON.stringify({ action, phone }),
     }),
-  send: (threadId: string, text: string, attachment?: MessageAttachment, sim?: string) =>
+  send: (threadId: string, text: string, attachment?: MessageAttachment, sim?: string, e2e?: boolean) =>
     call<ServerSnapshot>('send', {
       method: 'POST',
-      body: JSON.stringify({ threadId, text, attachment, sim }),
+      body: JSON.stringify({ threadId, text, attachment, sim, ...(e2e ? { e2e: true } : {}) }),
     }),
   setThreadSim: (threadId: string, sim: string) =>
     call<ServerSnapshot>(`threads/${encodeURIComponent(threadId)}/sim`, {

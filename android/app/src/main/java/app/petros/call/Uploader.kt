@@ -15,6 +15,7 @@ data class Command(
     val text: String,
     val callId: String,
     val sim: String = "",
+    val e2e: Boolean = false,
 )
 
 /** Posts queued events to the Petros Call server with the official webhook signature. */
@@ -84,7 +85,15 @@ object Uploader {
         val (code, response) = signedPost(ctx, "/api/commands/poll", payload)
         if (code !in 200..299) return null
         return try {
-            val commands = JSONObject(response).optJSONArray("commands") ?: return emptyList()
+            val json = JSONObject(response)
+            // The server hands over the paired web client's E2E public key; once it
+            // changes the history is uploaded again so SMS bodies are sealed too.
+            val peerKey = json.optString("peerKey")
+            if (peerKey.isNotEmpty() && peerKey != Prefs.e2ePeer(ctx)) {
+                E2e.setPeer(ctx, peerKey)
+                Prefs.setLastHistorySync(ctx, 0L)
+            }
+            val commands = json.optJSONArray("commands") ?: return emptyList()
             (0 until commands.length()).map { index ->
                 val item = commands.getJSONObject(index)
                 Command(
@@ -94,6 +103,7 @@ object Uploader {
                     text = item.optString("text"),
                     callId = item.optString("callId"),
                     sim = item.optString("sim"),
+                    e2e = item.optBoolean("e2e", false),
                 )
             }
         } catch (_: Exception) {
@@ -149,6 +159,7 @@ object Uploader {
             .put("hardwareId", Prefs.hardwareId(ctx))
             .put("platform", "android")
             .put("model", android.os.Build.MODEL.orEmpty())
+            .put("e2eKey", E2e.publicKey(ctx))
         val sims = Sims.json(ctx)
         if (sims.length() > 0) payload.put("sims", sims)
         val urls = LocalServer.localUrls()
@@ -173,7 +184,20 @@ object Uploader {
                 setRequestProperty("Content-Type", "application/json; charset=utf-8")
             }
             connection.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
-            connection.responseCode in 200..299
+            val code = connection.responseCode
+            val text = if (code in 200..299) {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } else ""
+            if (code in 200..299) {
+                runCatching {
+                    val peerKey = JSONObject(text).optString("peerKey")
+                    if (peerKey.isNotEmpty() && peerKey != Prefs.e2ePeer(ctx)) {
+                        E2e.setPeer(ctx, peerKey)
+                        Prefs.setLastHistorySync(ctx, 0L)
+                    }
+                }
+            }
+            code in 200..299
         } catch (_: Exception) {
             false
         } finally {

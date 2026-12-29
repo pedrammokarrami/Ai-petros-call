@@ -42,6 +42,7 @@ export interface ServerCallRecord {
   direction: 'incoming' | 'outgoing' | 'missed';
   answered: boolean;
   durationSec: number;
+  e2e?: boolean;
 }
 
 export type MessageAttachment =
@@ -57,6 +58,7 @@ export interface ChatMessage {
   status?: 'Sending' | 'Delivered' | 'Read' | 'Server-Routed' | 'Failed';
   error?: string;
   attachment?: MessageAttachment;
+  e2e?: boolean;
 }
 
 export interface MessageThread {

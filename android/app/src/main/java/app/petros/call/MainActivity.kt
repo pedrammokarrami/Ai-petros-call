@@ -9,6 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -41,6 +43,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -51,6 +55,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
 
 private val Bg = Color(0xFF06070A)
 private val Card = Color(0xFF14161D)
@@ -223,6 +228,54 @@ private fun PetrosCallScreen() {
                 modifier = Modifier.fillMaxWidth(),
                 textAlign = TextAlign.Center,
             )
+            val qrText = remember(pairCode) {
+                JSONObject()
+                    .put("t", "petros-pair")
+                    .put("v", 1)
+                    .put("deviceId", Prefs.deviceId(ctx))
+                    .put("code", pairCode)
+                    .put("key", E2e.publicKey(ctx))
+                    .put("name", Prefs.deviceName(ctx))
+                    .toString()
+            }
+            val qrBitmap = remember(qrText) { PairQr.bitmap(qrText) }
+            if (qrBitmap != null) {
+                Spacer(Modifier.height(10.dp))
+                Image(
+                    bitmap = qrBitmap.asImageBitmap(),
+                    contentDescription = "Pairing QR code",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(200.dp),
+                )
+                Text(
+                    "Scan this QR code with the web app to pair and exchange encryption keys.",
+                    color = Muted,
+                    fontSize = 11.5.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            val fingerprint = remember(revision) { E2e.fingerprint(ctx) }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (fingerprint.isNotEmpty()) "Encryption key: $fingerprint" else "Encryption key: pair the web app to exchange keys",
+                color = if (fingerprint.isNotEmpty()) Good else Muted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (fingerprint.isNotEmpty()) {
+                Text(
+                    "Compare this with the fingerprint in the web app's pairing sheet.",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             Spacer(Modifier.height(10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(onClick = { registerDevice(true) }, enabled = !testing) {

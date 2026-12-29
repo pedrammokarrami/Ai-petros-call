@@ -64,7 +64,13 @@ object Commander {
 
     private fun sendSms(ctx: Context, command: Command) {
         val phone = command.phone.trim()
-        val text = command.text
+        val sealedOrPlain = command.text
+        val text = if (command.e2e) E2e.openText(ctx, sealedOrPlain) else sealedOrPlain
+        if (text == null) {
+            Prefs.setLastResult(ctx, "SMS blocked: encryption key mismatch")
+            Uploader.ackCommand(ctx, command.id, false, "the message could not be decrypted (encryption key mismatch)")
+            return
+        }
         if (phone.isEmpty() || text.isEmpty()) {
             Uploader.ackCommand(ctx, command.id, false, "missing phone or text")
             return
@@ -135,7 +141,14 @@ object Commander {
     }
 
     private fun dial(ctx: Context, command: Command) {
-        val phone = command.phone.trim()
+        val rawPhone = command.phone.trim()
+        val decrypted = if (command.e2e) E2e.openText(ctx, rawPhone) else rawPhone
+        if (decrypted == null) {
+            Prefs.setLastResult(ctx, "Call blocked: encryption key mismatch")
+            Uploader.ackCommand(ctx, command.id, false, "the number could not be decrypted (encryption key mismatch)")
+            return
+        }
+        val phone = decrypted.trim()
         if (phone.isEmpty()) {
             Uploader.ackCommand(ctx, command.id, false, "missing phone")
             return

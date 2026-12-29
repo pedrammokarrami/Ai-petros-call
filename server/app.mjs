@@ -142,6 +142,15 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
   const clients = new Map(); // res -> { deviceId }
   const startedAt = Date.now();
 
+  // End-to-end encryption: sealed values are opaque to the server
+  // ("e1.<base64url iv>.<base64url ciphertext+tag>", AES-GCM with the ECDH session key).
+  const SEALED_RE = /^e1\.[A-Za-z0-9_-]{8,64}\.[A-Za-z0-9_-]{8,8192}$/;
+  const PUBLIC_KEY_RE = /^[A-Za-z0-9_-]{80,130}$/;
+  const isSealed = (value) => typeof value === 'string' && SEALED_RE.test(value);
+  const isPublicKey = (value) => typeof value === 'string' && PUBLIC_KEY_RE.test(value);
+  const e2eActiveFor = (device) => Boolean(device?.e2eKey && store.latestClientKey(device.token));
+  const e2eStrictFor = (device) => Boolean(device?.e2eKey && device.peerKeyDelivered);
+
   const demo = !config.gateway.configured;
   const timeFormatter = new Intl.DateTimeFormat('en-US', {
     timeZone: config.tz,
@@ -205,6 +214,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       localUrls: Array.isArray(device.localUrls) ? device.localUrls : [],
       bluetoothUrls: Array.isArray(device.bluetoothUrls) ? device.bluetoothUrls : [],
       sims: Array.isArray(device.sims) ? device.sims : [],
+      e2eKey: device.e2eKey || null,
     };
   }
 
@@ -316,7 +326,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       devices.map(async (device) => {
         const notification = {
           title: thread.name,
-          body: message.text,
+          body: message.e2e ? 'New encrypted message' : message.text,
           data: { messageId: message.id, sender: thread.phone, text: message.text, threadId: thread.id },
         };
         let result = await apns.send(device.token, { ...notification, sandbox: Boolean(device.sandbox) });
@@ -353,10 +363,11 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     if (!tokens.length) return;
     const payload = {
       callId: entry.id,
-      phone: entry.phone,
-      name: entry.name || entry.phone,
+      phone: entry.e2e ? '' : entry.phone,
+      name: entry.e2e ? 'Incoming call' : entry.name || entry.phone,
       direction: entry.direction,
       event: ended ? 'ended' : 'incoming',
+      sealed: Boolean(entry.e2e),
     };
     await Promise.all(
       tokens.map(async (item) => {
@@ -477,6 +488,11 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
             }
             const at = toMillis(item.at);
             const outbound = String(item.direction) === 'out';
+            const e2e = item?.e2e === true;
+            if (e2e && !isSealed(text)) {
+              skipped += 1;
+              continue;
+            }
             const messageId = item.id
               ? `m-${String(item.id)}`
               : `m-${stableId([address, String(at), text, outbound ? 'out' : 'in'])}`;
@@ -495,6 +511,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
                 text,
                 timestamp: timeLabel(at),
                 ...(outbound ? { status: 'Delivered' } : {}),
+                ...(e2e ? { e2e: true } : {}),
               },
               { unread: false },
             );
@@ -552,23 +569,38 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     if (!inbound) {
       const call = normalizeCallEvent(body);
       if (!call) return sendJson(res, 400, { ok: false, error: 'not an sms:received or call event' });
+      const callDevice = scopeDevice ? store.getDevice(scopeDevice) : null;
+      if (call.e2e && call.phone && !isSealed(call.phone)) {
+        return sendJson(res, 400, { ok: false, error: 'malformed encrypted call event' });
+      }
+      if (!call.e2e && e2eStrictFor(callDevice)) {
+        return sendJson(res, 400, { ok: false, error: 'encryption required' });
+      }
       const entry = store.recordCall({
         callId: call.callId,
         deviceId: scopeDevice,
         phone: call.phone,
-        name: call.contactName || contactLookup(call.phone) || call.phone,
+        name: call.e2e ? call.phone : call.contactName || contactLookup(call.phone) || call.phone,
         startedAt: call.startedAt,
         endedAt: call.endedAt,
         answered: call.answered,
         durationSec: call.durationSec,
         direction: call.direction,
+        e2e: call.e2e,
       });
-      logger.log(`call: ${call.event} ${call.phone} (${entry.id}) -> ${entry.direction}`);
+      logger.log(`call: ${call.event} ${call.e2e ? '(sealed)' : call.phone} (${entry.id}) -> ${entry.direction}`);
       broadcastState({ inboundCall: { callId: entry.id, phone: entry.phone, direction: entry.direction } });
       pushVoip(scopeDevice, String(body.event || ''), entry).catch((err) => logger.warn('apns voip push error', err));
       return sendJson(res, 200, { ok: true, callId: entry.id, direction: entry.direction });
     }
 
+    const inboundDevice = scopeDevice ? store.getDevice(scopeDevice) : null;
+    if (inbound.e2e && !isSealed(inbound.text)) {
+      return sendJson(res, 400, { ok: false, error: 'malformed encrypted payload' });
+    }
+    if (!inbound.e2e && e2eStrictFor(inboundDevice)) {
+      return sendJson(res, 400, { ok: false, error: 'encryption required' });
+    }
     const thread =
       store.findThreadByPhone(inbound.sender, scopeDevice) ||
       store.openThread({ name: contactNameFor(inbound.sender), phone: inbound.sender, deviceId: scopeDevice });
@@ -585,10 +617,11 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         sender: 'them',
         text: inbound.text,
         timestamp: timeLabel(inbound.receivedAt),
+        ...(inbound.e2e ? { e2e: true } : {}),
       },
       { unread: true },
     );
-    logger.log(`inbox: ${inbound.sender} -> ${thread.name} (${appended.message.id})`);
+    logger.log(`inbox: ${inbound.sender} -> ${thread.name} (${appended.message.id})${inbound.e2e ? ' [sealed]' : ''}`);
     broadcastState({ inbound: { threadId: thread.id, name: thread.name, text: inbound.text, messageId: appended.message.id } });
     pushInbound(thread, appended.message).catch((err) => logger.warn('apns push error', err));
     return sendJson(res, 200, { ok: true, threadId: thread.id, messageId: appended.message.id });
@@ -628,7 +661,13 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     clearFailures(ip);
     const commands = store.takePendingCommands(deviceId);
     if (commands.length) logger.log(`commands: delivered ${commands.length} to ${deviceId}`);
-    return sendJson(res, 200, { ok: true, commands });
+    // Hand the phone the web client's E2E public key so it can derive the session
+    // key and seal its own events; the server marks the phone as ready for strict E2E.
+    const peerKey = store.latestClientKey(deviceId);
+    if (peerKey && (device.peerKey !== peerKey || !device.peerKeyDelivered)) {
+      store.updateDevice(deviceId, { peerKey, peerKeyDelivered: true });
+    }
+    return sendJson(res, 200, { ok: true, commands, ...(peerKey ? { peerKey } : {}) });
   }
 
   async function handleCommandsAck(req, res) {
@@ -712,6 +751,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     const localUrls = cleanUrls(body?.localUrls);
     const bluetoothUrls = cleanUrls(body?.bluetoothUrls);
     const model = typeof body?.model === 'string' && body.model.trim() ? body.model.trim().slice(0, 60) : undefined;
+    const e2eKey = isPublicKey(body?.e2eKey) ? body.e2eKey : undefined;
     const sims = Array.isArray(body?.sims)
       ? body.sims
           .filter((sim) => sim && (typeof sim.id === 'string' || typeof sim.id === 'number'))
@@ -735,6 +775,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       bluetoothUrls,
       sims,
       model,
+      e2eKey,
     });
     // The same physical phone signing in with a new token (a reinstall) takes over
     // its earlier threads, calls, sessions and queued commands. Older installs did
@@ -757,7 +798,8 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     }
     clearFailures(ip);
     logger.log(`pair: device registered ${deviceId}`);
-    return sendJson(res, 200, { ok: true, deviceId });
+    const peerKey = store.latestClientKey(deviceId);
+    return sendJson(res, 200, { ok: true, deviceId, ...(peerKey ? { peerKey } : {}) });
   }
 
   // The phone shows a 6-digit code that changes every minute; entering it here
@@ -771,15 +813,27 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       recordFailure(ip);
       return sendJson(res, 400, { ok: false, error: 'send the 6-digit code shown on the phone' });
     }
-    const device = store.listDevices().find((item) => item.secret && verifyPairCode(item.secret, code));
+    const publicKey = body?.publicKey === undefined ? undefined : String(body.publicKey ?? '').trim();
+    if (publicKey !== undefined && publicKey !== '' && !isPublicKey(publicKey)) {
+      return sendJson(res, 400, { ok: false, error: 'invalid encryption public key' });
+    }
+    const wantedId = typeof body?.deviceId === 'string' ? body.deviceId.trim() : '';
+    const candidates = store.listDevices().filter((item) => item.secret && (!wantedId || item.token === wantedId));
+    const device = candidates.find((item) => verifyPairCode(item.secret, code));
     if (!device) {
       recordFailure(ip);
       return sendJson(res, 401, { ok: false, error: 'code is wrong or expired' });
     }
-    const session = store.createSession(device.token, device.name || 'Android phone');
+    const session = store.createSession(device.token, device.name || 'Android phone', publicKey || undefined);
     clearFailures(ip);
-    logger.log(`pair: ${device.token} paired with the web app`);
-    return sendJson(res, 200, { ok: true, token: session.token, deviceId: device.token, name: session.name });
+    logger.log(`pair: ${device.token} paired with the web app${publicKey ? ' (E2E key exchanged)' : ''}`);
+    return sendJson(res, 200, {
+      ok: true,
+      token: session.token,
+      deviceId: device.token,
+      name: session.name,
+      phoneKey: device.e2eKey || null,
+    });
   }
 
   async function handleSend(req, res, auth = { master: true, deviceId: null }) {
@@ -796,6 +850,17 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
     const requestedSim = typeof body.sim === 'string' ? body.sim.trim().slice(0, 32) : '';
     if (requestedSim) store.setThreadSim(thread.id, requestedSim);
     const sim = requestedSim || thread.sim || '';
+    // End-to-end encryption: once the paired phone and web client exchanged keys,
+    // message bodies must arrive sealed and are stored and relayed as opaque text.
+    const device = androidDeviceFor(thread.deviceId || scope);
+    const e2eRequired = Boolean(text && e2eActiveFor(device));
+    const e2e = body.e2e === true;
+    if (e2e && text && !isSealed(text)) {
+      return sendJson(res, 400, { ok: false, error: 'malformed encrypted message' });
+    }
+    if (e2eRequired && !(e2e && isSealed(text))) {
+      return sendJson(res, 400, { ok: false, error: 'encrypted message required' });
+    }
 
     const routeStatus = thread.routeMode === 'server-routed' ? 'Server-Routed' : 'Delivered';
     const appended = store.appendMessage(thread.id, {
@@ -804,12 +869,13 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       timestamp: timeLabel(),
       status: 'Sending',
       attachment: body.attachment,
+      ...(e2e && text ? { e2e: true } : {}),
     });
     const messageId = appended.message.id;
     let sendError = null;
     let routedToPhone = false;
 
-    if (config.gateway.configured && text) {
+    if (config.gateway.configured && text && !e2e) {
       try {
         const result = await sendSms(config.gateway, { phone: thread.phone, text });
         store.updateMessage(thread.id, messageId, { status: routeStatus });
@@ -821,7 +887,6 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
       }
     } else if (text) {
       // No HTTP gateway: the paired Android phone with the SIM sends the SMS itself.
-      const device = androidDeviceFor(thread.deviceId || scope);
       if (device) {
         store.enqueueCommand({
           deviceId: device.token,
@@ -831,9 +896,10 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           threadId: thread.id,
           messageId,
           ...(sim ? { sim } : {}),
+          ...(e2e ? { e2e: true } : {}),
         });
         routedToPhone = true;
-        logger.log(`send: queued SMS to ${thread.phone} on ${device.token}`);
+        logger.log(`send: queued SMS to ${thread.phone} on ${device.token}${e2e ? ' [sealed]' : ''}`);
       } else {
         store.updateMessage(thread.id, messageId, { status: routeStatus });
       }
@@ -843,7 +909,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
 
     broadcastState(sendError ? { sendError } : {});
 
-    if (demo && !routedToPhone) {
+    if (demo && !routedToPhone && !e2e) {
       setTimeout(() => {
         const reply = store.appendMessage(thread.id, {
           sender: 'them',
@@ -984,6 +1050,14 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           broadcastState();
           return sendJson(res, 200, { ok: true });
         }
+        if (req.method === 'POST' && pathname === '/api/e2e/key') {
+          const body = await readJson(req);
+          const publicKey = typeof body?.publicKey === 'string' ? body.publicKey.trim() : '';
+          if (!isPublicKey(publicKey)) return sendJson(res, 400, { ok: false, error: 'invalid public key' });
+          if (!auth.session) return sendJson(res, 400, { ok: false, error: 'a paired session is required' });
+          store.updateSessionKey(auth.session.token, publicKey);
+          return sendJson(res, 200, { ok: true });
+        }
         if (req.method === 'POST' && pathname === '/api/voip/register') {
           const body = await readJson(req);
           const token = typeof body?.token === 'string' ? body.token.trim() : '';
@@ -1022,10 +1096,17 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           const body = await readJson(req);
           const phone = String(body?.phone ?? '').trim();
           if (!phone) return sendJson(res, 400, { ok: false, error: 'phone is required' });
+          const callE2e = body?.e2e === true;
+          if (callE2e && !isSealed(phone)) {
+            return sendJson(res, 400, { ok: false, error: 'malformed encrypted call command' });
+          }
           const device = androidDeviceFor(scope);
           if (!device) return sendJson(res, 200, { ok: true, queued: false });
+          if (!callE2e && e2eActiveFor(device)) {
+            return sendJson(res, 400, { ok: false, error: 'encrypted call required' });
+          }
           const requestedSim = typeof body?.sim === 'string' ? body.sim.trim().slice(0, 32) : '';
-          const thread = store.findThreadByPhone(phone, scope);
+          const thread = callE2e ? null : store.findThreadByPhone(phone, scope);
           const sim = requestedSim || thread?.sim || '';
           const callId = `call-web-${crypto.randomUUID().slice(0, 8)}`;
           const command = store.enqueueCommand({
@@ -1034,8 +1115,9 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
             phone,
             callId,
             ...(sim ? { sim } : {}),
+            ...(callE2e ? { e2e: true } : {}),
           });
-          logger.log(`call: queued ${phone} on ${device.token} (${command.id})`);
+          logger.log(`call: queued ${callE2e ? '(sealed)' : phone} on ${device.token} (${command.id})`);
           return sendJson(res, 200, { ok: true, queued: true, commandId: command.id, callId });
         }
         if (req.method === 'POST' && pathname === '/api/call/action') {

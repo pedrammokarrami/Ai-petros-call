@@ -7,9 +7,12 @@
 const SAMPLE_RATE = 16000;
 const FRAME_SAMPLES = 320; // 20 ms at 16 kHz mono PCM16
 
+import { isSealedFrame, openFrame, sealFrame } from './e2e';
+
 export interface CallAudioOptions {
   deviceId: string | null;
   token: string;
+  e2eKey?: CryptoKey | null;
   onStatus: (label: string, live: boolean) => void;
 }
 
@@ -18,7 +21,10 @@ type AudioContextWithSink = AudioContext & { setSinkId?: (id: string) => Promise
 export class CallAudio {
   private readonly deviceId: string | null;
   private readonly token: string;
+  private readonly e2eKey: CryptoKey | null;
   private readonly onStatus: (label: string, live: boolean) => void;
+  private sendChain: Promise<void> = Promise.resolve();
+  private incomingChain: Promise<void> = Promise.resolve();
   private context: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private source: MediaStreamAudioSourceNode | null = null;
@@ -46,6 +52,7 @@ export class CallAudio {
   constructor(options: CallAudioOptions) {
     this.deviceId = options.deviceId;
     this.token = options.token;
+    this.e2eKey = options.e2eKey ?? null;
     this.onStatus = options.onStatus;
   }
 
@@ -179,10 +186,7 @@ export class CallAudio {
           bytes[i * 2] = value & 0xff;
           bytes[i * 2 + 1] = (value >> 8) & 0xff;
         }
-        if (this.send(bytes)) {
-          this.framesOut += 1;
-          this.lastOutAt = Date.now();
-        }
+        this.queueFrame(bytes);
       }
     };
     const silence = context.createGain();
@@ -203,6 +207,48 @@ export class CallAudio {
     } catch {
       return false;
     }
+  }
+
+  /** Seals each PCM frame with the shared E2E key (when present) and sends it in order. */
+  private queueFrame(bytes: Uint8Array) {
+    const key = this.e2eKey;
+    this.sendChain = this.sendChain
+      .then(async () => {
+        if (this.stopped) return;
+        let payload: Uint8Array = bytes;
+        if (key) {
+          try {
+            payload = await sealFrame(key, bytes);
+          } catch {
+            return;
+          }
+        }
+        if (this.send(payload)) {
+          this.framesOut += 1;
+          this.lastOutAt = Date.now();
+        }
+      })
+      .catch(() => undefined);
+  }
+
+  private handleIncoming(buffer: ArrayBuffer) {
+    this.lastInAt = Date.now();
+    const bytes = new Uint8Array(buffer);
+    const key = this.e2eKey;
+    if (!key || !isSealedFrame(bytes)) {
+      this.play(buffer);
+      return;
+    }
+    this.incomingChain = this.incomingChain
+      .then(async () => {
+        if (this.stopped) return;
+        const plain = await openFrame(key, bytes);
+        if (!plain || !plain.length) return;
+        const copy = new Uint8Array(plain.length);
+        copy.set(plain);
+        this.play(copy.buffer as ArrayBuffer);
+      })
+      .catch(() => undefined);
   }
 
   private emitStatus() {
@@ -254,8 +300,7 @@ export class CallAudio {
     };
     socket.onmessage = (event) => {
       if (event.data instanceof ArrayBuffer) {
-        this.lastInAt = Date.now();
-        this.play(event.data);
+        this.handleIncoming(event.data);
         return;
       }
       if (typeof event.data === 'string') {
