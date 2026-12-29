@@ -102,9 +102,24 @@ object Helper {
                 return false
             }
             Prefs.setHelperStatus(app, "Pairing with $host:$port…")
-            AdbClient.pair(app, host, port, code)
+            var usedHost = host
+            try {
+                AdbClient.pair(app, host, port, code)
+            } catch (first: Exception) {
+                // Some builds only answer on loopback: try 127.0.0.1 before giving up.
+                if (host != "127.0.0.1") {
+                    val retry = runCatching { AdbClient.pair(app, "127.0.0.1", port, code) }
+                    if (retry.isSuccess) {
+                        usedHost = "127.0.0.1"
+                    } else {
+                        throw first
+                    }
+                } else {
+                    throw first
+                }
+            }
             Prefs.setAdbPaired(app, true)
-            Prefs.setAdbHost(app, host)
+            Prefs.setAdbHost(app, usedHost)
             val debugPort = debugPortInput?.trim()?.toIntOrNull()
             Prefs.setAdbPort(app, if (debugPort != null && debugPort in 1..65535) debugPort else 0)
             Prefs.setHelperEnabled(app, true)
