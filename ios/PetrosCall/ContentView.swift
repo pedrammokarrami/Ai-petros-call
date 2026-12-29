@@ -170,7 +170,7 @@ struct RelayWebView: UIViewRepresentable {
             requestMediaCapturePermissionFor origin: WKSecurityOrigin,
             initiatedByFrame frame: WKFrameInfo,
             type: WKMediaCaptureType,
-            decisionHandler: @escaping (WKMediaCapturePermissionDecision) -> Void
+            decisionHandler: @escaping (WKPermissionDecision) -> Void
         ) {
             switch type {
             case .microphone, .cameraAndMicrophone:
