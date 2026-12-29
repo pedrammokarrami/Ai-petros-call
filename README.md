@@ -128,6 +128,25 @@ or ends the call on the SIM.
   need the `APNS_*` provider key configured on the server). The iPhone app reports it to
   CallKit, answers/ends/mutes through the Relay web view, and keeps call audio alive in the
   background (`audio` + `voip` background modes).
+- **Privileged call-audio helper (Shizuku + Wireless Debugging).** Ordinary apps cannot read
+  or inject real SIM call audio on Android 10+. The Android setup screen walks through
+  Developer options → Wireless debugging and pairing with Shizuku (the on-device ADB client, no
+  computer). The app binds a `UserService` that Shizuku runs as the shell user, which holds
+  `CAPTURE_AUDIO_OUTPUT`: it records the call's downlink (`VOICE_DOWNLINK`) and uplink
+  (`VOICE_UPLINK`) and plays the other phone's voice into the call, over the cloud relay or
+  the local server (`/api/audio/helper`). Phones without the helper keep the in-app
+  microphone/speaker bridge. The helper is rebound automatically on boot, network changes and
+  after Shizuku restarts.
+- **Call-audio check.** Alongside the quick speaker/microphone loopback, the Android setup can
+  place a real test call (number entered there), wait for it to be answered and let the helper
+  measure both directions for a few seconds: `pass`, `one-way` (with which side was missing) or
+  `fail`. The result is stored per phone model on the server and in the pairing sheet; the web
+  app warns before a call when the current model is known to be one-way or failed.
+- **Bluetooth LE direct link.** The Android app advertises a GATT service (`7f2b1e60-…9e00`)
+  carrying its device id and a derived pairing token. The iPhone app scans and connects with
+  CoreBluetooth, routes the Relay web app's `api/…` requests and state polling over GATT, and
+  bridges sealed call-audio frames in both directions; the cloud relay is only used while the
+  phones are apart. Both apps show the link state (Android setup, iPhone settings).
 
 ## HTTP API
 
