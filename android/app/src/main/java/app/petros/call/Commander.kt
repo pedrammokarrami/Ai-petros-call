@@ -23,9 +23,52 @@ object Commander {
                 "call" -> dial(ctx, command)
                 "call-answer" -> callAction(ctx, command, true)
                 "call-end" -> callAction(ctx, command, false)
+                "adb-pair" -> adbPair(ctx, command)
                 else -> Uploader.ackCommand(ctx, command.id, false, "unknown command")
             }
         }
+    }
+
+    /**
+     * Pairs the phone's own Wireless debugging (or connects its debug port) from the
+     * code and port typed on the second phone's web app, while the pairing popup
+     * stays open on this phone.
+     */
+    private fun adbPair(ctx: Context, command: Command) {
+        val app = ctx.applicationContext
+        val code = command.code.trim()
+        val port = command.port
+        val host = command.host.trim().ifEmpty { null }
+        if (code.isNotEmpty() && !Regex("^\\d{6}$").matches(code)) {
+            Uploader.ackCommand(ctx, command.id, false, "Enter the 6-digit pairing code")
+            return
+        }
+        if (code.isEmpty() && port !in 1..65535) {
+            Uploader.ackCommand(ctx, command.id, false, "Enter the port shown at the top of Wireless debugging")
+            return
+        }
+        Prefs.setHelperStatus(app, if (code.isEmpty()) "Connecting to Wireless debugging…" else "Pairing with Wireless debugging…")
+        Thread({
+            val ok = runCatching {
+                if (code.isEmpty()) {
+                    Helper.connectNow(app, host, port.toString())
+                } else {
+                    Helper.pair(app, code, host, if (port in 1..65535) port.toString() else null, null)
+                }
+            }.getOrDefault(false)
+            val bound = Helper.isBound()
+            if (ok && bound) {
+                Uploader.ackCommand(app, command.id, true)
+            } else {
+                val reason = if (ok) {
+                    "Paired, but the helper did not connect — enter the \"IP address & Port\" shown at the top of Wireless debugging in the web app."
+                } else {
+                    Helper.statusText(app).ifEmpty { "Pairing failed" }
+                }
+                Prefs.setHelperStatus(app, reason)
+                Uploader.ackCommand(app, command.id, false, reason)
+            }
+        }, "petros-adb-pair").start()
     }
 
     private fun allowed(ctx: Context, permission: String): Boolean =

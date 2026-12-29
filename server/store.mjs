@@ -524,9 +524,10 @@ export function createStore({ dataDir, seed, logger = console }) {
 
   // ---- outbound commands for the paired Android phone -----------------------
 
-  // The web app can ask the phone to send an SMS or place a call. A command waits
-  // in the queue until the phone polls for it, then the phone reports the result.
-  function enqueueCommand({ deviceId, kind, phone, text, threadId, messageId, callId, sim, e2e }) {
+  // The web app can ask the phone to send an SMS, place a call or pair its
+  // Wireless debugging helper. A command waits in the queue until the phone
+  // polls for it, then the phone reports the result.
+  function enqueueCommand({ deviceId, kind, phone, text, threadId, messageId, callId, sim, e2e, code, port, host }) {
     const s = load();
     if (!Array.isArray(s.commands)) s.commands = [];
     const command = {
@@ -543,6 +544,9 @@ export function createStore({ dataDir, seed, logger = console }) {
     if (callId) command.callId = callId;
     if (sim) command.sim = sim;
     if (e2e) command.e2e = true;
+    if (code) command.code = code;
+    if (port !== undefined) command.port = port;
+    if (host) command.host = host;
     s.commands.push(command);
     if (s.commands.length > 300) {
       const finished = s.commands.filter((c) => c.status === 'done' || c.status === 'failed');
@@ -572,6 +576,9 @@ export function createStore({ dataDir, seed, logger = console }) {
       ...(command.callId ? { callId: command.callId } : {}),
       ...(command.sim ? { sim: command.sim } : {}),
       ...(command.e2e ? { e2e: true } : {}),
+      ...(command.code ? { code: command.code } : {}),
+      ...(command.port !== undefined ? { port: command.port } : {}),
+      ...(command.host ? { host: command.host } : {}),
     }));
   }
 

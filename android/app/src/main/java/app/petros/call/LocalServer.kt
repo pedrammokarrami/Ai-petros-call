@@ -182,6 +182,40 @@ object LocalServer {
                 callAction(ctx, action)
                 respondJson(output, 200, JSONObject().put("ok", true))
             }
+            "adbPair" -> {
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                val code = json?.optString("code").orEmpty().trim()
+                val port = json?.optInt("port", 0) ?: 0
+                val host = json?.optString("host").orEmpty().trim().ifEmpty { null }
+                if (code.isNotEmpty() && !Regex("^\\d{6}$").matches(code)) {
+                    respondJson(output, 400, JSONObject().put("ok", false).put("error", "Enter the 6-digit pairing code"))
+                } else if (code.isEmpty() && port !in 1..65535) {
+                    respondJson(output, 400, JSONObject().put("ok", false).put("error", "Enter the port shown at the top of Wireless debugging"))
+                } else {
+                    val app = ctx.applicationContext
+                    val ok = runCatching {
+                        if (code.isEmpty()) {
+                            Helper.connectNow(app, host, port.toString())
+                        } else {
+                            Helper.pair(app, code, host, if (port in 1..65535) port.toString() else null, null)
+                        }
+                    }.getOrDefault(false)
+                    val bound = Helper.isBound()
+                    val command = JSONObject().put("id", "local")
+                    if (ok && bound) {
+                        command.put("status", "done")
+                    } else {
+                        val reason = if (ok) {
+                            "Paired, but the helper did not connect — enter the \"IP address & Port\" shown at the top of Wireless debugging in the web app."
+                        } else {
+                            Helper.statusText(app).ifEmpty { "Pairing failed" }
+                        }
+                        Prefs.setHelperStatus(app, reason)
+                        command.put("status", "failed").put("error", reason)
+                    }
+                    respondJson(output, 200, JSONObject().put("ok", true).put("queued", false).put("command", command))
+                }
+            }
             "thread" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val phone = json?.optString("phone").orEmpty()

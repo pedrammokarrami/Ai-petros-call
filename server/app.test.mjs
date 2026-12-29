@@ -641,6 +641,36 @@ test('outbound SMS and calls from the web app are queued for the paired Android 
     assert.equal(failed.status, 'Failed');
     assert.match(failed.error, /permission/);
 
+    // Pairing the call-audio helper from the web app queues an adb-pair command.
+    const adbPair = await (
+      await fetch(`${s.base}/api/adb/pair`, {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ code: '123456', port: 37291 }),
+      })
+    ).json();
+    assert.equal(adbPair.queued, true);
+    assert.ok(adbPair.commandId);
+    const adbCommand = (await (await signedPost('/api/commands/poll', { deviceId })).json()).commands[0];
+    assert.equal(adbCommand.kind, 'adb-pair');
+    assert.equal(adbCommand.code, '123456');
+    assert.equal(adbCommand.port, 37291);
+    const delivered = await (
+      await fetch(`${s.base}/api/commands/${adbCommand.id}`, { headers: auth })
+    ).json();
+    assert.equal(delivered.command.status, 'delivered');
+    await signedPost('/api/commands/ack', {
+      deviceId,
+      id: adbCommand.id,
+      ok: false,
+      error: 'Pairing failed: wrong code',
+    });
+    const failedAdb = await (
+      await fetch(`${s.base}/api/commands/${adbCommand.id}`, { headers: auth })
+    ).json();
+    assert.equal(failedAdb.command.status, 'failed');
+    assert.match(failedAdb.command.error, /wrong code/);
+
     // Starting a call from the web app queues a dial command with its call id.
     const call = await (
       await fetch(`${s.base}/api/call`, {

@@ -33,7 +33,6 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -75,15 +74,6 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        resumeListener?.invoke()
-    }
-
-    companion object {
-        @Volatile var resumeListener: (() -> Unit)? = null
     }
 }
 
@@ -193,83 +183,29 @@ private fun PetrosCallScreen() {
 
     val connectHelper: (Context) -> Unit = { c ->
         val app = c.applicationContext
-        if (QuickPair.notificationsBlocked(app)) {
-            Prefs.setQuickPairPending(app, true)
-            pairingMessage = "Notifications for Petros Call are off — turn them on, then come back."
-            QuickPair.openNotificationSettings(app)
-            revision++
-        } else {
-            Prefs.setQuickPairPending(app, false)
-            pairingMessage = ""
-            revision++
-            scope.launch {
-                val alreadyConnected = withContext(Dispatchers.IO) {
-                    if (Prefs.adbPaired(app)) {
-                        runCatching { Helper.bind(app) }.getOrDefault(false)
-                    } else {
-                        false
-                    }
-                }
-                if (alreadyConnected) {
-                    pairingMessage = ""
-                    revision++
-                    return@launch
-                }
-                Prefs.setHelperStatus(app, "")
-                if (!QuickPair.showPrompt(app)) {
-                    Prefs.setQuickPairPending(app, true)
-                    pairingMessage = "Notifications for Petros Call are off — turn them on, then come back."
-                    QuickPair.openNotificationSettings(app)
-                    revision++
-                    return@launch
-                }
-                // Let the system post the notification (and its pop-up) before Settings covers the screen.
-                delay(400)
-                if (!QuickPair.isPromptVisible(app)) {
-                    Prefs.setQuickPairPending(app, true)
-                    pairingMessage = "Could not show the Petros Call notification — allow notifications, then come back."
-                    QuickPair.openNotificationSettings(app)
-                    revision++
-                    return@launch
-                }
-                pairingMessage = if (Helper.openWirelessDebugging(app)) {
-                    "In Settings tap \"Pair device with pairing code\", then reply with its 6-digit code and port on the Petros Call notification."
-                } else {
-                    "Open Settings → Wireless debugging, tap \"Pair device with pairing code\", then reply with its 6-digit code and port on the Petros Call notification."
-                }
-                revision++
-            }
-        }
-    }
-
-    val notificationPermLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestPermission()
-    ) { allowed ->
-        if (allowed) {
-            connectHelper(ctx)
-        } else if (QuickPair.notificationsBlocked(ctx)) {
-            Prefs.setQuickPairPending(ctx.applicationContext, true)
-            pairingMessage = "Notifications for Petros Call are off — turn them on, then come back."
-            QuickPair.openNotificationSettings(ctx.applicationContext)
-        } else {
-            pairingMessage = "Allow notifications, then tap the button again."
-        }
+        pairingMessage = ""
         revision++
-    }
-
-    DisposableEffect(Unit) {
-        MainActivity.resumeListener = {
-            if (Prefs.quickPairPending(ctx)) {
-                Prefs.setQuickPairPending(ctx, false)
-                if (!QuickPair.notificationsBlocked(ctx)) {
-                    connectHelper(ctx)
+        scope.launch {
+            val alreadyConnected = withContext(Dispatchers.IO) {
+                if (Prefs.adbPaired(app)) {
+                    runCatching { Helper.bind(app) }.getOrDefault(false)
                 } else {
-                    pairingMessage = "Notifications for Petros Call are still off — turn them on, then tap the button."
-                    revision++
+                    false
                 }
             }
+            if (alreadyConnected) {
+                pairingMessage = ""
+                revision++
+                return@launch
+            }
+            Prefs.setHelperStatus(app, "")
+            pairingMessage = if (Helper.openWirelessDebugging(app)) {
+                "In Wireless debugging tap \"Pair device with pairing code\", keep that popup open, and enter its code and port in the web app on the other phone (Phone pairing)."
+            } else {
+                "Open Settings → Wireless debugging, tap \"Pair device with pairing code\", and enter its code and port in the web app on the other phone (Phone pairing)."
+            }
+            revision++
         }
-        onDispose { MainActivity.resumeListener = null }
     }
 
     Column(
@@ -547,15 +483,7 @@ private fun PetrosCallScreen() {
                 else -> "Not connected — tap the button to connect automatically"
             }
             Button(
-                onClick = {
-                    val needsPermission = android.os.Build.VERSION.SDK_INT >= 33 &&
-                        !granted(ctx, Manifest.permission.POST_NOTIFICATIONS)
-                    if (needsPermission) {
-                        notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        return@Button
-                    }
-                    connectHelper(ctx)
-                },
+                onClick = { connectHelper(ctx) },
                 colors = ButtonDefaults.buttonColors(containerColor = Accent),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text(if (helperBound) "Reconnect audio helper" else "Connect audio helper") }

@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { LogOut, RefreshCw, Smartphone, Volume2, CheckCircle2, AlertTriangle, XCircle } from 'lucide-react';
-import type { AudioCheck, DeviceSim } from '../api';
+import { api, type AudioCheck, type DeviceSim } from '../api';
+import { parseAdbPairInput } from '../utils/adbPair';
 
 interface PairingSheetProps {
   deviceName?: string | null;
@@ -42,6 +44,68 @@ export function PairingSheet({
   const currentCheck = currentModel
     ? audioChecks.find((check) => check.model === currentModel)
     : audioChecks[0];
+  const [adbInput, setAdbInput] = useState('');
+  const [adbBusy, setAdbBusy] = useState(false);
+  const [adbMessage, setAdbMessage] = useState('');
+  const [adbTone, setAdbTone] = useState<'idle' | 'ok' | 'error'>('idle');
+
+  const pairHelper = async () => {
+    const parsed = parseAdbPairInput(adbInput);
+    if (!parsed) {
+      setAdbTone('error');
+      setAdbMessage('Type the 6-digit code and port shown in the popup (e.g. 123456 37291).');
+      return;
+    }
+    setAdbBusy(true);
+    setAdbTone('idle');
+    setAdbMessage('Sending the code to the phone…');
+    try {
+      const res = await api.adbPair(parsed.code, parsed.port, parsed.host || undefined);
+      let command = res.command;
+      if (!command && res.queued && res.commandId) {
+        const deadline = Date.now() + 45000;
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 800));
+          try {
+            const poll = await api.commandStatus(res.commandId);
+            if (poll.command && (poll.command.status === 'done' || poll.command.status === 'failed')) {
+              command = poll.command;
+              break;
+            }
+          } catch {
+            /* keep polling until the deadline */
+          }
+        }
+        if (!command) {
+          setAdbTone('error');
+          setAdbMessage(
+            'The phone did not answer. Make sure Petros Call is open and its listener is running, then try again.',
+          );
+          return;
+        }
+      }
+      if (!command) {
+        setAdbTone('error');
+        setAdbMessage('The phone did not accept the request. Try again.');
+        return;
+      }
+      if (command.status === 'done') {
+        setAdbTone('ok');
+        setAdbMessage(
+          'Paired ✓ The helper is connecting on the phone. The Android app shows its status line.',
+        );
+        setAdbInput('');
+      } else {
+        setAdbTone('error');
+        setAdbMessage(command.error || 'Pairing failed on the phone.');
+      }
+    } catch (err) {
+      setAdbTone('error');
+      setAdbMessage(err instanceof Error ? err.message : 'Could not reach the phone.');
+    } finally {
+      setAdbBusy(false);
+    }
+  };
 
   return (
     <div
@@ -180,6 +244,54 @@ export function PairingSheet({
               </p>
             </div>
           )}
+
+          <div
+            data-testid="adb-helper"
+            className="pt-4 border-t border-black/[0.06] dark:border-white/[0.1] space-y-2"
+          >
+            <div className="text-[12px] font-semibold text-[#636366] dark:text-[#AEAEB2] text-center">
+              Android call-audio helper
+            </div>
+            <p className="text-[11px] text-[#636366] dark:text-[#AEAEB2] text-center leading-snug">
+              On the Android phone tap &quot;Connect audio helper&quot;, then in Wireless debugging tap
+              &quot;Pair device with pairing code&quot;. Keep that popup open and type its 6-digit code
+              and port here (e.g. 123456 37291). If the phone already paired and asks for the port,
+              enter the &quot;IP address &amp; Port&quot; shown at the top of Wireless debugging
+              instead (e.g. 192.168.1.209:41483).
+            </p>
+            <input
+              value={adbInput}
+              onChange={(event) => setAdbInput(event.target.value)}
+              placeholder="123456 37291"
+              inputMode="text"
+              autoCapitalize="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className="w-full min-h-[44px] rounded-full bg-black/[0.05] dark:bg-white/[0.08] px-4 text-center text-[15px] font-semibold tracking-wide text-[#1C1C1E] dark:text-[#F2F2F7] outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => void pairHelper()}
+              disabled={adbBusy}
+              className="w-full min-h-[46px] rounded-full bg-[#007AFF] dark:bg-[#0A84FF] text-white text-[15px] font-semibold flex items-center justify-center gap-2 active:scale-[0.98] transition-all disabled:opacity-60"
+            >
+              {adbBusy ? 'Pairing…' : 'Pair helper'}
+            </button>
+            {adbMessage && (
+              <p
+                role="status"
+                className={`text-[12px] text-center leading-snug font-semibold ${
+                  adbTone === 'ok'
+                    ? 'text-[#248A3D] dark:text-[#30D158]'
+                    : adbTone === 'error'
+                      ? 'text-[#D70015] dark:text-[#FF453A]'
+                      : 'text-[#636366] dark:text-[#AEAEB2]'
+                }`}
+              >
+                {adbMessage}
+              </p>
+            )}
+          </div>
 
           <div
             data-testid="call-audio-check"

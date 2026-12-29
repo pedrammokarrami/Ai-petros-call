@@ -57,6 +57,13 @@ export interface PairResult {
   phoneKey?: string | null;
 }
 
+export interface CommandStatus {
+  id: string;
+  kind?: string;
+  status: string;
+  error?: string;
+}
+
 export interface ThreadDraft {
   id?: string;
   name: string;
@@ -125,7 +132,14 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   if (token) headers.authorization = `Bearer ${token}`;
   const res = await fetch(`api/${path}`, { ...init, headers });
   if (!res.ok) {
-    throw new ApiError(res.status, `Petros Call API ${path} failed with ${res.status}`);
+    let message = `Petros Call API ${path} failed with ${res.status}`;
+    try {
+      const body = (await res.json()) as { error?: unknown };
+      if (typeof body?.error === 'string' && body.error.trim()) message = body.error.trim();
+    } catch {
+      /* keep the generic message */
+    }
+    throw new ApiError(res.status, message);
   }
   return (await res.json()) as T;
 }
@@ -153,6 +167,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ action, phone }),
     }),
+  adbPair: (code: string, port: number, host?: string) =>
+    call<{
+      ok: boolean;
+      queued?: boolean;
+      commandId?: string;
+      command?: CommandStatus;
+    }>('adb/pair', {
+      method: 'POST',
+      body: JSON.stringify({ code, port, ...(host ? { host } : {}) }),
+    }),
+  commandStatus: (id: string) =>
+    call<{ ok: boolean; command?: CommandStatus }>(`commands/${encodeURIComponent(id)}`),
   send: (threadId: string, text: string, attachment?: MessageAttachment, sim?: string, e2e?: boolean) =>
     call<ServerSnapshot>('send', {
       method: 'POST',

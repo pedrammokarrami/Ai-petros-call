@@ -143,16 +143,18 @@ or ends the call on the SIM.
   debugging screen. Custom Conscrypt is bundled so TLS 1.3 works on every OEM build. Phones
   without the helper keep the in-app microphone/speaker bridge. The helper is rebound
   automatically on boot, network changes and after Wireless debugging is re-enabled.
-  - **Quick connect from the notification.** The setup screen's single "Connect audio helper"
-    button checks that notifications are allowed (opening the app's notification settings when
-    they are off), posts a Petros Call notification with an inline reply, confirms it is showing,
-    and only then opens Wireless debugging. While Android's "Pair device with pairing code"
-    popup stays open, the user pulls down the shade and types the 6-digit code and port shown in
-    that popup (e.g. `123456 37291`, or pastes `192.168.1.5:37291`) right in the notification; a
-    foreground service pairs with adbd, connects and starts the helper, and reports the result
-    both in the shade and on the app's status line. If the connect port is not advertised over
-    mDNS, the notification asks for the port shown at the top of the Wireless debugging screen
-    and the reply connects directly. No app switching, no computer or extra app.
+  - **Pair from the second phone's web app.** The Android setup screen's single "Connect
+    audio helper" button opens Wireless debugging. The user taps "Pair device with pairing
+    code" and keeps that popup open; on the second phone the web app's Phone pairing sheet
+    has a small box where the 6-digit code and port from the popup are typed (e.g.
+    `123456 37291`, or the popup's `192.168.1.5:37291` line). The web app sends this to the
+    Android app over the cloud relay (queued as an `adb-pair` command the phone polls) or
+    straight over the phone's local WiFi address (local API route `POST /api/adb/pair`),
+    and the phone pairs with its own adbd through LibADB while the popup is still open and
+    starts the helper. The result is shown in the web app and on the app's status line. If
+    pairing succeeds but the connect port is not advertised over mDNS, entering the "IP
+    address & Port" shown at the top of Wireless debugging in the same box connects
+    directly. No notification, no computer and no extra app.
 - **Call-audio check.** Alongside the quick speaker/microphone loopback, the Android setup can
   place a real test call (number entered there), wait for it to be answered and let the helper
   measure both directions for a few seconds: `pass`, `one-way` (with which side was missing) or

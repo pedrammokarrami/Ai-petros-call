@@ -14,6 +14,7 @@ class LocalProtocolTest {
         assertEquals("send", LocalProtocol.routeFor("POST", "/api/send"))
         assertEquals("call", LocalProtocol.routeFor("POST", "/api/call"))
         assertEquals("callAction", LocalProtocol.routeFor("POST", "/api/call/action"))
+        assertEquals("adbPair", LocalProtocol.routeFor("POST", "/api/adb/pair"))
         assertEquals("e2eKey", LocalProtocol.routeFor("POST", "/api/e2e/key"))
         assertEquals("thread", LocalProtocol.routeFor("POST", "/api/threads"))
         assertEquals("threadId", LocalProtocol.routeFor("DELETE", "/api/threads/local-123"))

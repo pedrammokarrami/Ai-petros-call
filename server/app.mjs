@@ -1136,6 +1136,55 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
           logger.log(`call: ${action} queued on ${device.token} (${command.id})`);
           return sendJson(res, 200, { ok: true, queued: true, commandId: command.id });
         }
+        // Wireless debugging pairing from the second phone's web app: the phone pairs
+        // itself while Android's "Pair device with pairing code" popup stays open.
+        if (req.method === 'POST' && pathname === '/api/adb/pair') {
+          const body = await readJson(req);
+          const code = String(body?.code ?? '').trim();
+          if (code && !/^\d{6}$/.test(code)) {
+            return sendJson(res, 400, { ok: false, error: 'Enter the 6-digit pairing code' });
+          }
+          const port = Number(body?.port ?? 0);
+          if (!Number.isInteger(port) || port < 0 || port > 65535) {
+            return sendJson(res, 400, { ok: false, error: 'Enter the port shown in the pairing popup' });
+          }
+          if (!code && !port) {
+            return sendJson(res, 400, {
+              ok: false,
+              error: 'Enter the 6-digit code and port from the pairing popup',
+            });
+          }
+          const host = typeof body?.host === 'string' ? body.host.trim().slice(0, 64) : '';
+          const device = androidDeviceFor(scope);
+          if (!device) return sendJson(res, 400, { ok: false, error: 'No Android phone is registered yet' });
+          const command = store.enqueueCommand({
+            deviceId: device.token,
+            kind: 'adb-pair',
+            phone: '',
+            ...(code ? { code } : {}),
+            port,
+            ...(host ? { host } : {}),
+          });
+          logger.log(`adb: pair queued on ${device.token} (${command.id})${code ? '' : ' [connect port]'}`);
+          return sendJson(res, 200, { ok: true, queued: true, commandId: command.id });
+        }
+        const commandStatusMatch = pathname.match(/^\/api\/commands\/([^/]+)$/);
+        if (req.method === 'GET' && commandStatusMatch) {
+          const id = decodeURIComponent(commandStatusMatch[1]);
+          const command = store.getCommand(id);
+          if (!command || (scope && !auth.master && command.deviceId !== scope)) {
+            return sendJson(res, 404, { ok: false, error: 'unknown command' });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            command: {
+              id: command.id,
+              kind: command.kind,
+              status: command.status,
+              ...(command.error ? { error: command.error } : {}),
+            },
+          });
+        }
         if (req.method === 'POST' && pathname === '/api/threads') {
           const body = await readJson(req);
           if (!body || typeof body !== 'object') return sendJson(res, 400, { ok: false, error: 'invalid JSON' });

@@ -35,6 +35,7 @@ object LocalProtocol {
             path == "/api/send" && verb == "POST" -> "send"
             path == "/api/call" && verb == "POST" -> "call"
             path == "/api/call/action" && verb == "POST" -> "callAction"
+            path == "/api/adb/pair" && verb == "POST" -> "adbPair"
             path == "/api/e2e/key" && verb == "POST" -> "e2eKey"
             path == "/api/threads" && verb == "POST" -> "thread"
             path.startsWith("/api/threads/") && (verb == "POST" || verb == "DELETE") -> "threadId"

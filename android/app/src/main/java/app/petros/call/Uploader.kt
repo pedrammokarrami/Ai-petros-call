@@ -16,6 +16,9 @@ data class Command(
     val callId: String,
     val sim: String = "",
     val e2e: Boolean = false,
+    val code: String = "",
+    val port: Int = 0,
+    val host: String = "",
 )
 
 /** Posts queued events to the Petros Call server with the official webhook signature. */
@@ -104,6 +107,9 @@ object Uploader {
                     callId = item.optString("callId"),
                     sim = item.optString("sim"),
                     e2e = item.optBoolean("e2e", false),
+                    code = item.optString("code"),
+                    port = item.optInt("port", 0),
+                    host = item.optString("host"),
                 )
             }
         } catch (_: Exception) {
