@@ -1,183 +1,326 @@
 package app.petros.call
 
-import android.content.ComponentName
 import android.content.Context
-import android.content.ServiceConnection
-import android.content.pm.PackageManager
-import android.os.IBinder
-import rikka.shizuku.Shizuku
+import android.content.Intent
+import android.os.Build
+import android.provider.Settings
+import org.json.JSONObject
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.security.SecureRandom
+import java.util.Base64
 
 /**
- * Client side of the privileged call-audio helper. Shizuku is the on-device ADB
- * client: the user enables Wireless debugging, pairs with the 6-digit code inside
- * Shizuku (no computer), and Shizuku runs [HelperService] as the shell user, which
- * may capture and inject real SIM call audio.
+ * App side of the built-in call-audio helper. It pairs with this phone's own
+ * Wireless debugging (ADB) using the 6-digit code Android shows, starts
+ * [HelperMain] as the shell user through its own ADB shell stream and controls it
+ * over a loopback socket. No separate helper app (Shizuku, a computer, ...) is
+ * needed. The shell user holds CAPTURE_AUDIO_OUTPUT, so the helper captures and
+ * plays real SIM call audio; phones that do not allow it keep the in-app
+ * microphone/speaker bridge.
  */
 object Helper {
-    private const val REQUEST_CODE = 7401
-    private const val SHIZUKU_PACKAGE = "moe.shizuku.privileged.api"
-
-    @Volatile private var service: IHelperService? = null
-    @Volatile private var bound = false
-    @Volatile private var args: Shizuku.UserServiceArgs? = null
     @Volatile private var appContext: Context? = null
+    @Volatile private var connected = false
+    @Volatile private var bridgeRunning = false
+    @Volatile private var lastUid = 0
+    @Volatile private var lastBindAt = 0L
+    @Volatile private var binding = false
+    @Volatile private var helperSocket: Socket? = null
+    @Volatile private var helperWriter: BufferedWriter? = null
+    @Volatile private var shellStream: io.github.muntashirakon.adb.AdbStream? = null
+    @Volatile private var serverSocket: ServerSocket? = null
+    @Volatile private var helperToken: String = ""
+    @Volatile private var lastConfig = ""
+    private val measureLock = Object()
+    @Volatile private var measureDown = -1
+    @Volatile private var measureUp = -1
 
-    private val connection = object : ServiceConnection {
-        override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
-            val svc = runCatching { IHelperService.Stub.asInterface(binder) }.getOrNull()
-            service = svc
-            bound = svc != null
-            val ctx = appContext ?: return
-            if (svc != null) {
-                syncConfig(ctx)
-                Prefs.setHelperStatus(ctx, "Helper running with shell privileges")
-                if (Prefs.activeCallId(ctx) != null && Prefs.activeCallAnswered(ctx)) {
-                    runCatching { svc.startBridge() }
-                }
-            } else {
-                Prefs.setHelperStatus(ctx, "Helper could not start")
-            }
-        }
+    fun available(): Boolean = AdbClient.supported()
 
-        override fun onServiceDisconnected(name: ComponentName?) {
-            service = null
-            bound = false
-            appContext?.let { Prefs.setHelperStatus(it, "Helper disconnected — restart Shizuku") }
-        }
+    fun hasPermission(ctx: Context): Boolean = AdbClient.supported() && Prefs.adbPaired(ctx)
+
+    fun isBound(): Boolean = connected
+
+    fun statusText(ctx: Context): String {
+        val stored = Prefs.helperStatus(ctx)
+        if (stored.isNotEmpty()) return stored
+        return if (connected) "Helper running as shell (uid $lastUid)" else "Helper off"
     }
 
-    private val permissionListener = object : Shizuku.OnRequestPermissionResultListener {
-        override fun onRequestPermissionResult(requestCode: Int, grantResult: Int) {
-            if (requestCode != REQUEST_CODE) return
-            val ctx = appContext ?: return
-            if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                Prefs.setHelperEnabled(ctx, true)
-                bind(ctx)
-            } else {
-                Prefs.setHelperStatus(ctx, "Shizuku permission was denied")
-            }
-        }
-    }
-
-    init {
-        runCatching { Shizuku.addRequestPermissionResultListener(permissionListener) }
-    }
-
-    fun available(): Boolean = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
-
-    fun hasPermission(): Boolean {
-        if (!available()) return false
-        return runCatching {
-            if (Shizuku.isPreV11()) true
-            else Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false)
-    }
-
-    fun isBound(): Boolean = bound && service != null
-
-    fun statusText(ctx: Context): String =
-        Prefs.helperStatus(ctx).ifEmpty { if (bound) "Helper running" else "Helper off" }
-
-    fun requestPermission(ctx: Context) {
+    /** Pairs with the Wireless debugging dialog using its 6-digit code, then starts the helper. */
+    fun pair(ctx: Context, pairingCode: String): Boolean {
         val app = ctx.applicationContext
         appContext = app
-        if (!available()) {
-            Prefs.setHelperStatus(app, "Shizuku is not installed or not running")
-            return
+        return try {
+            Prefs.setHelperStatus(app, "Pairing with Wireless debugging…")
+            AdbClient.pair(app, pairingCode)
+            Prefs.setHelperEnabled(app, true)
+            Prefs.setHelperStatus(app, "Paired — connecting to Wireless debugging…")
+            bind(app)
+        } catch (e: Exception) {
+            Prefs.setHelperStatus(app, "Pairing failed: ${e.message ?: "error"}")
+            false
         }
-        runCatching { Shizuku.requestPermission(REQUEST_CODE) }
-            .onFailure { Prefs.setHelperStatus(app, "Could not ask Shizuku for permission") }
     }
 
+    /** Opens Android's Developer options so the user can turn on Wireless debugging. */
+    fun openWirelessDebugging(ctx: Context): Boolean {
+        val candidates = listOf(
+            Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+            Intent(Settings.ACTION_SETTINGS),
+        )
+        for (intent in candidates) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (runCatching { ctx.startActivity(intent) }.isSuccess) return true
+        }
+        return false
+    }
+
+    /** Keeps the helper connected and running only while a call is answered. */
+    fun ensure(ctx: Context) {
+        val app = ctx.applicationContext
+        appContext = app
+        if (!Prefs.helperEnabled(app)) return
+        if (!AdbClient.supported()) {
+            Prefs.setHelperStatus(app, "The helper needs Android 11+ Wireless debugging")
+            return
+        }
+        if (!Prefs.adbPaired(app)) {
+            Prefs.setHelperStatus(app, "Pair with Wireless debugging first")
+            return
+        }
+        if (connected) {
+            syncConfig(app)
+            val inCall = Prefs.activeCallId(app) != null && Prefs.activeCallAnswered(app)
+            if (inCall && !bridgeRunning) {
+                sendCommand(JSONObject().put("cmd", "start"))
+            } else if (!inCall && bridgeRunning) {
+                sendCommand(JSONObject().put("cmd", "stop"))
+            }
+            return
+        }
+        val now = System.currentTimeMillis()
+        if (binding || now - lastBindAt < 15000) return
+        lastBindAt = now
+        binding = true
+        Thread({
+            try {
+                bind(app)
+            } finally {
+                binding = false
+            }
+        }, "petros-helper-bind").start()
+    }
+
+    @Synchronized
     fun bind(ctx: Context): Boolean {
         val app = ctx.applicationContext
         appContext = app
-        if (!available()) {
-            Prefs.setHelperStatus(app, "Shizuku is not installed or not running")
-            return false
-        }
-        if (!hasPermission()) {
-            Prefs.setHelperStatus(app, "Waiting for Shizuku permission…")
-            return false
-        }
-        if (bound) {
+        if (connected) {
             syncConfig(app)
             return true
         }
         return try {
-            val serviceArgs = Shizuku.UserServiceArgs(
-                ComponentName(app.packageName, HelperService::class.java.name),
-            )
-                .daemon(false)
-                .processNameSuffix("petros_helper")
-                .debuggable(false)
-                .version(1)
-            args = serviceArgs
-            Shizuku.bindUserService(serviceArgs, connection)
-            Prefs.setHelperStatus(app, "Starting helper…")
+            if (!AdbClient.supported()) {
+                Prefs.setHelperStatus(app, "The helper needs Android 11+ Wireless debugging")
+                return false
+            }
+            if (!Prefs.adbPaired(app)) {
+                Prefs.setHelperStatus(app, "Pair with Wireless debugging first")
+                return false
+            }
+            Prefs.setHelperStatus(app, "Connecting to Wireless debugging…")
+            if (!AdbClient.connect(app)) {
+                Prefs.setHelperStatus(app, "Wireless debugging is not reachable — enable it on WiFi")
+                return false
+            }
+            Prefs.setHelperStatus(app, "Starting helper as shell user…")
+            val port = startServer()
+            if (port <= 0) {
+                Prefs.setHelperStatus(app, "Helper socket could not open")
+                return false
+            }
+            // The shell runs our own class as the shell user from the installed APK:
+            // the shell user holds CAPTURE_AUDIO_OUTPUT for real call audio.
+            val command =
+                """CLASSPATH=$(pm path ${app.packageName} | cut -d: -f2) app_process /system/bin app.petros.call.HelperMain $port $helperToken"""
+            val stream = AdbClient.openShell(app, command)
+            shellStream = stream
+            Thread({ readShell(stream, app) }, "petros-adb-shell").start()
+            var waited = 0
+            while (!connected && waited < 10000) {
+                runCatching { Thread.sleep(100) }
+                waited += 100
+            }
+            if (!connected) {
+                Prefs.setHelperStatus(app, "Helper did not start — check Wireless debugging")
+                runCatching { stream.close() }
+                shellStream = null
+                return false
+            }
+            Prefs.setHelperStatus(app, "Helper running as shell (uid $lastUid)")
             true
-        } catch (e: Throwable) {
+        } catch (e: Exception) {
             Prefs.setHelperStatus(app, "Helper failed: ${e.message ?: "error"}")
             false
         }
     }
 
-    /** Keeps the helper bound, configured and running only while a call is answered. */
-    fun ensure(ctx: Context) {
-        val app = ctx.applicationContext
-        appContext = app
-        if (!Prefs.helperEnabled(app)) return
-        if (!available()) {
-            Prefs.setHelperStatus(app, "Shizuku is not installed or not running")
-            return
+    private fun startServer(): Int {
+        val existing = serverSocket
+        if (existing != null && !existing.isClosed) return existing.localPort
+        return try {
+            val ss = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+            serverSocket = ss
+            val tokenBytes = ByteArray(16).also { SecureRandom().nextBytes(it) }
+            helperToken = tokenBytes.joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
+            Thread({
+                while (!ss.isClosed) {
+                    val socket = runCatching { ss.accept() }.getOrNull() ?: break
+                    Thread({ acceptHelper(socket) }, "petros-helper-client").start()
+                }
+            }, "petros-helper-server").start()
+            ss.localPort
+        } catch (_: Exception) {
+            -1
         }
-        if (!hasPermission()) {
-            Prefs.setHelperStatus(app, "Waiting for Shizuku permission…")
-            return
+    }
+
+    private fun acceptHelper(socket: Socket) {
+        val app = appContext ?: return
+        try {
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+            val helloLine = reader.readLine() ?: return
+            val hello = JSONObject(helloLine)
+            if (hello.optString("type") != "hello" || hello.optString("token") != helperToken) {
+                runCatching { socket.close() }
+                return
+            }
+            helperSocket = socket
+            helperWriter = writer
+            lastUid = hello.optInt("uid", 0)
+            connected = true
+            lastConfig = ""
+            Prefs.setHelperStatus(app, "Helper running as shell (uid $lastUid)")
+            syncConfig(app)
+            if (Prefs.activeCallId(app) != null && Prefs.activeCallAnswered(app)) {
+                sendCommand(JSONObject().put("cmd", "start"))
+            }
+            while (true) {
+                val line = reader.readLine() ?: break
+                val msg = runCatching { JSONObject(line) }.getOrNull() ?: continue
+                when (msg.optString("type")) {
+                    "status" -> bridgeRunning = msg.optBoolean("bridge", false)
+                    "measure" -> {
+                        measureDown = msg.optInt("down", 0)
+                        measureUp = msg.optInt("up", 0)
+                        synchronized(measureLock) { measureLock.notifyAll() }
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            /* closed */
+        } finally {
+            connected = false
+            bridgeRunning = false
+            helperSocket = null
+            helperWriter = null
+            Prefs.setHelperStatus(app, "Helper stopped — reconnecting…")
         }
-        if (!bound) {
-            bind(app)
-            return
+    }
+
+    private fun readShell(stream: io.github.muntashirakon.adb.AdbStream, app: Context) {
+        try {
+            val input = stream.openInputStream()
+            val buffer = ByteArray(1024)
+            while (true) {
+                val read = runCatching { input.read(buffer) }.getOrDefault(-1)
+                if (read <= 0) break
+            }
+        } catch (_: Exception) {
+            /* stream closed */
+        } finally {
+            Prefs.setHelperStatus(app, "Helper stopped — reconnecting…")
         }
-        val svc = service ?: return
-        syncConfig(app)
-        val inCall = Prefs.activeCallId(app) != null && Prefs.activeCallAnswered(app)
-        runCatching {
-            if (inCall) {
-                if (!svc.isBridgeRunning()) svc.startBridge()
-            } else if (svc.isBridgeRunning()) {
-                svc.stopBridge()
+    }
+
+    private fun sendCommand(command: JSONObject) {
+        val writer = helperWriter ?: return
+        synchronized(writer) {
+            runCatching {
+                writer.write(command.toString())
+                writer.write("\n")
+                writer.flush()
             }
         }
     }
 
-    private fun syncConfig(ctx: Context) {
-        val svc = service ?: return
-        val cloud = AudioBridge.cloudAudioUrl(ctx)
+    private fun syncConfig(app: Context) {
+        if (!connected) return
+        val cloud = AudioBridge.cloudAudioUrl(app)
         val local = "ws://127.0.0.1:${LocalServer.PORT}/api/audio/helper"
-        runCatching { svc.configure(cloud, local, Prefs.deviceId(ctx), Prefs.deviceSecret(ctx)) }
+        val key = E2e.sharedKeyBytes(app)?.let { Base64.getEncoder().encodeToString(it) } ?: ""
+        val signature = "$cloud|$local|$key"
+        if (signature == lastConfig) return
+        lastConfig = signature
+        sendCommand(
+            JSONObject()
+                .put("cmd", "config")
+                .put("cloudUrl", cloud)
+                .put("localUrl", local)
+                .put("e2eKey", key),
+        )
     }
 
     fun stopBridge() {
-        runCatching { service?.stopBridge() }
+        if (bridgeRunning) sendCommand(JSONObject().put("cmd", "stop"))
     }
 
     /** Records the real call's downlink and uplink for a moment: [downlinkRms, uplinkRms]. */
     fun measureCall(durationMs: Int): IntArray? {
-        val svc = service ?: return null
-        // The helper's own bridge and this measurement both want the call audio
-        // capture: pause the bridge while measuring, then bring it back.
-        val wasRunning = runCatching { svc.isBridgeRunning() }.getOrDefault(false)
-        if (wasRunning) runCatching { svc.stopBridge() }
-        Thread.sleep(300)
-        val result = runCatching { svc.measureCall(durationMs) }.getOrNull()
-        if (wasRunning) runCatching { svc.startBridge() }
+        if (!connected) return null
+        val wasRunning = bridgeRunning
+        if (wasRunning) {
+            sendCommand(JSONObject().put("cmd", "stop"))
+            // Give the helper a moment to release the call recorders.
+            runCatching { Thread.sleep(300) }
+        }
+        measureDown = -1
+        measureUp = -1
+        sendCommand(JSONObject().put("cmd", "measure").put("ms", durationMs))
+        val deadline = System.currentTimeMillis() + durationMs + 4000
+        synchronized(measureLock) {
+            while (measureDown < 0 && System.currentTimeMillis() < deadline) {
+                runCatching { measureLock.wait(250) }
+            }
+        }
+        val result = if (measureDown >= 0) intArrayOf(measureDown, measureUp.coerceAtLeast(0)) else null
+        if (wasRunning) sendCommand(JSONObject().put("cmd", "start"))
         return result
     }
 
-    fun openShizuku(ctx: Context): Boolean {
-        val intent = ctx.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE) ?: return false
-        intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-        return runCatching { ctx.startActivity(intent); true }.getOrDefault(false)
+    /** Stops the helper and the ADB connection (used when the feature is switched off). */
+    @Synchronized
+    fun shutdown(ctx: Context) {
+        val app = ctx.applicationContext
+        sendCommand(JSONObject().put("cmd", "exit"))
+        connected = false
+        bridgeRunning = false
+        runCatching { helperSocket?.close() }
+        helperSocket = null
+        helperWriter = null
+        runCatching { shellStream?.close() }
+        shellStream = null
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+        AdbClient.disconnect(app)
+        Prefs.setHelperStatus(app, "Helper off")
     }
 }

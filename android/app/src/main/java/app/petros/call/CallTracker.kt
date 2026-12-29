@@ -76,10 +76,10 @@ object CallTracker {
         if (!Prefs.activeCallAnswered(ctx)) {
             Prefs.markActiveCallAnswered(ctx, System.currentTimeMillis())
         }
-        // The call is connected: bridge its audio to the paired web app. A bound
-        // Shizuku helper captures the real SIM call audio; otherwise the app uses
-        // its own microphone and speaker bridge.
-        if (Prefs.helperEnabled(ctx) && Helper.hasPermission()) {
+        // The call is connected: bridge its audio to the paired web app. The built-in
+        // shell helper captures the real SIM call audio when it is enabled; otherwise
+        // the app uses its own microphone and speaker bridge.
+        if (Prefs.helperEnabled(ctx) && Helper.hasPermission(ctx)) {
             Helper.ensure(ctx)
         } else {
             AudioBridge.start(ctx, callId)

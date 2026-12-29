@@ -30,6 +30,9 @@ object E2e {
 
     fun peerKey(ctx: Context): String = Prefs.e2ePeer(ctx)
 
+    /** The derived AES key bytes, handed to the shell-user audio helper so it seals audio too. */
+    fun sharedKeyBytes(ctx: Context): ByteArray? = key(ctx)?.encoded
+
     fun hasPeer(ctx: Context): Boolean = Prefs.e2ePeer(ctx).isNotEmpty()
 
     private fun key(ctx: Context): SecretKeySpec? {

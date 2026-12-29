@@ -87,9 +87,14 @@ private fun PetrosCallScreen() {
 
     var revision by remember { mutableIntStateOf(0) }
     LaunchedEffect(Unit) {
+        var tick = 0
         while (true) {
             delay(1000)
             revision++
+            tick++
+            if (tick % 2 == 0 && Prefs.helperEnabled(ctx)) {
+                withContext(Dispatchers.IO) { runCatching { Helper.ensure(ctx.applicationContext) } }
+            }
         }
     }
 
@@ -97,6 +102,8 @@ private fun PetrosCallScreen() {
     var message by remember { mutableStateOf("") }
     var audioMessage by remember { mutableStateOf("") }
     var testNumber by remember { mutableStateOf("") }
+    var pairingCode by remember { mutableStateOf("") }
+    var pairingMessage by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
 
     val listening = remember(revision) { Prefs.isListening(ctx) }
@@ -420,17 +427,18 @@ private fun PetrosCallScreen() {
             )
         }
 
-        Section(title = "Call audio helper (Wireless Debugging)") {
+        Section(title = "Call audio helper (built in, no extra app)") {
             val helperEnabled = remember(revision) { Prefs.helperEnabled(ctx) }
             val helperStatus = remember(revision) { Helper.statusText(ctx) }
             val helperBound = remember(revision) { Helper.isBound() }
+            val adbPaired = remember(revision) { Prefs.adbPaired(ctx) }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("Use call-audio helper (Shizuku)", fontWeight = FontWeight.SemiBold)
+                    Text("Use call-audio helper", fontWeight = FontWeight.SemiBold)
                     Text(
                         helperStatus,
                         color = if (helperBound) Good else Muted,
@@ -441,43 +449,58 @@ private fun PetrosCallScreen() {
                     checked = helperEnabled,
                     onCheckedChange = { checked ->
                         Prefs.setHelperEnabled(ctx, checked)
-                        if (checked) {
-                            if (Helper.hasPermission()) Helper.bind(ctx) else Helper.requestPermission(ctx)
-                        } else {
-                            Helper.stopBridge()
+                        scope.launch {
+                            if (checked) {
+                                withContext(Dispatchers.IO) { Helper.bind(ctx.applicationContext) }
+                            } else {
+                                withContext(Dispatchers.IO) { Helper.shutdown(ctx.applicationContext) }
+                            }
+                            revision++
                         }
-                        revision++
                     },
                 )
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "1. Android 11+: enable Developer options → Wireless debugging.\n" +
-                    "2. Install and open Shizuku (free, Play Store).\n" +
-                    "3. In Shizuku tap Pairing and enter the 6-digit code Android shows under Wireless debugging (or scan its QR code). No computer needed.\n" +
-                    "4. Start Shizuku, come back here and allow the permission. The helper runs as the shell user to capture and play real call audio.",
+                "1. Android 11+: enable Developer options → Wireless debugging (on WiFi).\n" +
+                    "2. Tap \"Pair device with pairing code\" and keep that screen open: it shows a 6-digit code.\n" +
+                    "3. Enter the code here and tap Pair — this app talks to the phone's own ADB itself, with no computer and no extra app.\n" +
+                    "4. The helper then runs as the shell user to capture and play real call audio; it reconnects automatically after a reboot or WiFi change.",
                 color = Muted,
                 fontSize = 12.sp,
             )
             Spacer(Modifier.height(8.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedButton(onClick = {
-                    if (!Helper.openShizuku(ctx)) {
-                        Prefs.setHelperStatus(ctx, "Shizuku is not installed yet")
+            OutlinedButton(onClick = {
+                if (!Helper.openWirelessDebugging(ctx)) {
+                    pairingMessage = "Open Settings → Developer options → Wireless debugging"
+                }
+            }) { Text("Open Wireless debugging") }
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = pairingCode,
+                onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                label = { Text("6-digit pairing code") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    if (pairingCode.length != 6) {
+                        pairingMessage = "Enter all 6 digits shown on the Wireless debugging screen."
+                        return@OutlinedButton
+                    }
+                    pairingMessage = "Pairing with Wireless debugging…"
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) { Helper.pair(ctx.applicationContext, pairingCode) }
+                        pairingMessage = if (ok) "Paired and helper connected." else Prefs.helperStatus(ctx)
                         revision++
                     }
-                }) { Text("Open Shizuku") }
-                OutlinedButton(onClick = {
-                    if (!Helper.available()) {
-                        Prefs.setHelperStatus(ctx, "Shizuku is not installed or not running")
-                    } else if (!Helper.hasPermission()) {
-                        Helper.requestPermission(ctx)
-                    } else {
-                        Prefs.setHelperEnabled(ctx, true)
-                        Helper.bind(ctx)
-                    }
-                    revision++
-                }) { Text(if (helperEnabled) "Reconnect helper" else "Enable helper") }
+                },
+            ) { Text(if (adbPaired) "Pair again" else "Pair and connect") }
+            if (pairingMessage.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(pairingMessage, color = Muted, fontSize = 12.sp)
             }
         }
 

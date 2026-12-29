@@ -146,7 +146,13 @@ object Prefs {
         sp(ctx).edit().putString("e2e_peer", peerKey).apply()
     }
 
-    // ---- privileged call-audio helper (Shizuku) -------------------------------
+    // ---- privileged call-audio helper (built-in ADB, no separate app) ---------
+
+    fun adbPaired(ctx: Context): Boolean = sp(ctx).getBoolean("adb_paired", false)
+
+    fun setAdbPaired(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean("adb_paired", value).apply()
+    }
 
     fun helperEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("helper_enabled", false)
 

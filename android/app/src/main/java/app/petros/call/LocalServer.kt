@@ -401,7 +401,7 @@ object LocalServer {
     }
 
     /**
-     * The privileged Shizuku helper connects here: its captured SIM-call audio is
+     * The shell-user call-audio helper connects here: its captured SIM-call audio is
      * fanned out to the local web page, and the page's voice goes back to the helper
      * to be played into the call.
      */
