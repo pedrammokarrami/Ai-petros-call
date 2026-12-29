@@ -53,18 +53,65 @@ object Helper {
         return if (connected) "Helper running as shell (uid $lastUid)" else "Helper off"
     }
 
-    /** Pairs with the Wireless debugging dialog using its 6-digit code, then starts the helper. */
-    fun pair(ctx: Context, pairingCode: String): Boolean {
+    /** Ports found over mDNS; fields are null when nothing was discovered. */
+    data class FoundPorts(val host: String?, val pairingPort: Int?, val connectPort: Int?)
+
+    fun findPorts(ctx: Context, timeoutMs: Long = 6000): FoundPorts {
+        val host = AdbClient.localWifiHost()
+        val pairing = runCatching {
+            AdbClient.discover(ctx.applicationContext, AdbClient.discoveryServicePairing(), timeoutMs)?.second
+        }.getOrNull()
+        val connect = runCatching {
+            AdbClient.discover(ctx.applicationContext, AdbClient.discoveryServiceConnect(), timeoutMs)?.second
+        }.getOrNull()
+        return FoundPorts(host, pairing, connect)
+    }
+
+    /**
+     * Pairs with the Wireless debugging dialog using its 6-digit code and the port
+     * shown in that dialog. An empty port falls back to mDNS discovery.
+     */
+    fun pair(
+        ctx: Context,
+        pairingCode: String,
+        hostInput: String?,
+        pairingPortInput: String?,
+        debugPortInput: String?,
+    ): Boolean {
         val app = ctx.applicationContext
         appContext = app
         return try {
-            Prefs.setHelperStatus(app, "Pairing with Wireless debugging…")
-            AdbClient.pair(app, pairingCode)
+            val code = pairingCode.trim()
+            if (!Regex("^\\d{6}$").matches(code)) {
+                Prefs.setHelperStatus(app, "Enter all 6 digits of the pairing code")
+                return false
+            }
+            val host = hostInput?.trim()?.ifEmpty { null }
+                ?: AdbClient.localWifiHost()
+                ?: throw IllegalStateException("Connect this phone to WiFi (or enter the IP address shown in the dialog)")
+            var port = pairingPortInput?.trim()?.toIntOrNull()
+            if (port == null || port !in 1..65535) {
+                Prefs.setHelperStatus(app, "Looking for the pairing service…")
+                port = AdbClient.discover(app, AdbClient.discoveryServicePairing(), 6000)?.second
+            }
+            if (port == null || port !in 1..65535) {
+                Prefs.setHelperStatus(
+                    app,
+                    "Pairing port missing — type the port shown in the 'Pair device with pairing code' dialog",
+                )
+                return false
+            }
+            Prefs.setHelperStatus(app, "Pairing with $host:$port…")
+            AdbClient.pair(app, host, port, code)
+            Prefs.setAdbPaired(app, true)
+            Prefs.setAdbHost(app, host)
+            val debugPort = debugPortInput?.trim()?.toIntOrNull()
+            Prefs.setAdbPort(app, if (debugPort != null && debugPort in 1..65535) debugPort else 0)
             Prefs.setHelperEnabled(app, true)
             Prefs.setHelperStatus(app, "Paired — connecting to Wireless debugging…")
             bind(app)
         } catch (e: Exception) {
-            Prefs.setHelperStatus(app, "Pairing failed: ${e.message ?: "error"}")
+            Prefs.setHelperStatus(app, "Pairing failed: ${e.message ?: e.javaClass.simpleName}")
             false
         }
     }
@@ -136,8 +183,11 @@ object Helper {
                 return false
             }
             Prefs.setHelperStatus(app, "Connecting to Wireless debugging…")
-            if (!AdbClient.connect(app)) {
-                Prefs.setHelperStatus(app, "Wireless debugging is not reachable — enable it on WiFi")
+            if (!connectAdb(app)) {
+                Prefs.setHelperStatus(
+                    app,
+                    "Wireless debugging not reachable — enter the IP address & Port shown at the top of the Wireless debugging screen and tap Connect",
+                )
                 return false
             }
             Prefs.setHelperStatus(app, "Starting helper as shell user…")
@@ -170,6 +220,53 @@ object Helper {
             Prefs.setHelperStatus(app, "Helper failed: ${e.message ?: "error"}")
             false
         }
+    }
+
+    private fun connectAdb(app: Context): Boolean {
+        if (AdbClient.isConnected(app)) return true
+        val localHost = AdbClient.localWifiHost() ?: "127.0.0.1"
+        val preferredHost = Prefs.adbHost(app).ifEmpty { localHost }
+        // Try the remembered address/port first (fast when it is still the same).
+        val savedPort = Prefs.adbPort(app)
+        if (savedPort in 1..65535) {
+            for (host in listOf(preferredHost, localHost, "127.0.0.1").distinct()) {
+                if (runCatching { AdbClient.connect(app, host, savedPort) }.getOrDefault(false)) {
+                    Prefs.setAdbHost(app, host)
+                    return true
+                }
+            }
+        }
+        Prefs.setHelperStatus(app, "Looking for Wireless debugging…")
+        val found = AdbClient.discover(app, AdbClient.discoveryServiceConnect(), 6000)
+        val port = found?.second
+        if (port != null && port in 1..65535) {
+            val hosts = listOfNotNull(
+                found.first,
+                preferredHost,
+                localHost,
+                "127.0.0.1",
+            ).distinct()
+            for (host in hosts) {
+                if (runCatching { AdbClient.connect(app, host, port) }.getOrDefault(false)) {
+                    Prefs.setAdbHost(app, host)
+                    Prefs.setAdbPort(app, port)
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /** Stores the port shown at the top of Wireless debugging and connects immediately. */
+    fun connectNow(ctx: Context, hostInput: String?, debugPortInput: String?): Boolean {
+        val app = ctx.applicationContext
+        appContext = app
+        val host = hostInput?.trim()?.ifEmpty { null } ?: AdbClient.localWifiHost() ?: Prefs.adbHost(app)
+        if (host.isNotBlank()) Prefs.setAdbHost(app, host)
+        val port = debugPortInput?.trim()?.toIntOrNull()
+        if (port != null && port in 1..65535) Prefs.setAdbPort(app, port)
+        Prefs.setHelperEnabled(app, true)
+        return bind(app)
     }
 
     private fun startServer(): Int {

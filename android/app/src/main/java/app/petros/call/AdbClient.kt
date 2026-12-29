@@ -22,6 +22,8 @@ import io.github.muntashirakon.adb.AdbStream
 import io.github.muntashirakon.adb.android.AdbMdns
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -37,11 +39,12 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * In-app ADB client for the phone's own Wireless debugging: finds the pairing and
- * connect services over mDNS, pairs with the 6-digit code shown under "Pair device
- * with pairing code" and opens shell streams to the phone's adbd. This replaces any
- * helper app (Shizuku or a computer): the call-audio helper is launched through this
- * very connection and runs as the shell user.
+ * In-app ADB client for the phone's own Wireless debugging: it pairs with the
+ * phone's adbd using the 6-digit code shown under "Pair device with pairing code"
+ * and opens shell streams to it. Pairing and connecting can use the address and
+ * port shown on Android's wireless debugging screens directly (the most reliable),
+ * with mDNS auto-discovery as a convenience. Replaces any helper app (Shizuku) or
+ * computer: the call-audio helper is launched through this very connection.
  */
 object AdbClient {
     @Volatile private var instance: Manager? = null
@@ -61,43 +64,55 @@ object AdbClient {
         }
     }
 
+    /** This phone's WiFi IPv4 address, the one Android shows in the wireless debugging dialogs. */
+    fun localWifiHost(): String? {
+        return try {
+            var fallback: String? = null
+            for (iface in NetworkInterface.getNetworkInterfaces() ?: return null) {
+                if (!iface.isUp || iface.isLoopback) continue
+                val name = iface.name.lowercase()
+                for (addr in iface.inetAddresses) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && addr.isSiteLocalAddress) {
+                        val host = addr.hostAddress ?: continue
+                        if (name.startsWith("wlan") || name.startsWith("wifi") || name.startsWith("ap")) return host
+                        if (fallback == null) fallback = host
+                    }
+                }
+            }
+            fallback
+        } catch (_: Exception) {
+            null
+        }
+    }
+
     fun isConnected(ctx: Context): Boolean = runCatching { manager(ctx).isConnected }.getOrDefault(false)
 
-    /** Pairs with adbd while Android's "Pair device with pairing code" dialog is open. */
-    fun pair(ctx: Context, pairingCode: String, timeoutMs: Long = 20000): Boolean {
+    /** Pairs with adbd at the given address/port using the 6-digit code. */
+    fun pair(ctx: Context, host: String, port: Int, pairingCode: String): Boolean {
         val code = pairingCode.trim()
         if (!Regex("^\\d{6}$").matches(code)) throw IllegalArgumentException("Enter the 6-digit pairing code")
-        val found = discover(ctx, AdbMdns.SERVICE_TYPE_TLS_PAIRING, timeoutMs)
-            ?: throw IllegalStateException(
-                "Pairing service not found — open 'Pair device with pairing code' on the Wireless debugging screen and try again",
-            )
-        val ok = manager(ctx).pair(found.first, found.second, code)
+        if (port !in 1..65535) throw IllegalArgumentException("Enter the pairing port shown on the phone")
+        val ok = manager(ctx).pair(host, port, code)
         if (ok) Prefs.setAdbPaired(ctx, true)
         return ok
     }
 
-    /** Connects to the debug service Android advertises while Wireless debugging is on. */
-    fun connect(ctx: Context, timeoutMs: Long = 8000): Boolean {
+    /** Connects to the wireless debugging (TLS) service at the given address/port. */
+    fun connect(ctx: Context, host: String, port: Int): Boolean {
+        val mgr = manager(ctx)
+        if (mgr.isConnected) return true
+        if (port !in 1..65535) return false
+        return mgr.connect(host, port)
+    }
+
+    fun connectAuto(ctx: Context, timeoutMs: Long = 8000): Boolean {
         val mgr = manager(ctx)
         if (mgr.isConnected) return true
         return mgr.connectTls(ctx.applicationContext, timeoutMs)
     }
 
-    fun openShell(ctx: Context, command: String): AdbStream {
-        val mgr = manager(ctx)
-        if (!mgr.isConnected && !connect(ctx)) throw IllegalStateException("Wireless debugging is not reachable")
-        val stream = mgr.openStream("shell:")
-        val bytes = (command + "\n").toByteArray(Charsets.UTF_8)
-        stream.write(bytes, 0, bytes.size)
-        stream.flush()
-        return stream
-    }
-
-    fun disconnect(ctx: Context) {
-        runCatching { instance?.disconnect() }
-    }
-
-    private fun discover(ctx: Context, serviceType: String, timeoutMs: Long): Pair<String, Int>? {
+    /** Finds the service adbd advertises over mDNS; returns (host, port) or null. */
+    fun discover(ctx: Context, serviceType: String, timeoutMs: Long): Pair<String, Int>? {
         val portRef = AtomicInteger(-1)
         val hostRef = AtomicReference<String?>(null)
         val latch = CountDownLatch(1)
@@ -120,6 +135,24 @@ object AdbClient {
         }
     }
 
+    fun discoveryServicePairing(): String = AdbMdns.SERVICE_TYPE_TLS_PAIRING
+
+    fun discoveryServiceConnect(): String = AdbMdns.SERVICE_TYPE_TLS_CONNECT
+
+    fun openShell(ctx: Context, command: String): AdbStream {
+        val mgr = manager(ctx)
+        if (!mgr.isConnected) throw IllegalStateException("Wireless debugging is not reachable")
+        val stream = mgr.openStream("shell:")
+        val bytes = (command + "\n").toByteArray(Charsets.UTF_8)
+        stream.write(bytes, 0, bytes.size)
+        stream.flush()
+        return stream
+    }
+
+    fun disconnect(ctx: Context) {
+        runCatching { instance?.disconnect() }
+    }
+
     private class Manager(context: Context) : AbsAdbConnectionManager() {
         private val app = context.applicationContext
         private val keyFile = File(app.filesDir, "adb.key")
@@ -129,6 +162,7 @@ object AdbClient {
 
         init {
             setApi(Build.VERSION.SDK_INT)
+            setTimeout(7, TimeUnit.SECONDS)
             val loaded = load()
             if (loaded != null) {
                 privateKey = loaded.first

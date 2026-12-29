@@ -137,9 +137,12 @@ or ends the call on the SIM.
   `HelperMain` class as the shell user (which holds `CAPTURE_AUDIO_OUTPUT`) through
   `app_process` and the installed APK; the helper records the call's downlink
   (`VOICE_DOWNLINK`) and uplink (`VOICE_UPLINK`) and plays the other phone's voice into the
-  call, over the cloud relay or the local server (`/api/audio/helper`). Phones without the
-  helper keep the in-app microphone/speaker bridge. The helper is rebound automatically on
-  boot, network changes and after Wireless debugging is re-enabled.
+  call, over the cloud relay or the local server (`/api/audio/helper`). Pairing can use the
+  exact IP/port shown in Android's pairing popup (the most reliable path; mDNS auto-find is
+  only a convenience), and connecting can use the IP/port shown at the top of the Wireless
+  debugging screen. Custom Conscrypt is bundled so TLS 1.3 works on every OEM build. Phones
+  without the helper keep the in-app microphone/speaker bridge. The helper is rebound
+  automatically on boot, network changes and after Wireless debugging is re-enabled.
 - **Call-audio check.** Alongside the quick speaker/microphone loopback, the Android setup can
   place a real test call (number entered there), wait for it to be answered and let the helper
   measure both directions for a few seconds: `pass`, `one-way` (with which side was missing) or

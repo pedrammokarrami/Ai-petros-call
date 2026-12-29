@@ -154,6 +154,18 @@ object Prefs {
         sp(ctx).edit().putBoolean("adb_paired", value).apply()
     }
 
+    fun adbHost(ctx: Context): String = sp(ctx).getString("adb_host", "") ?: ""
+
+    fun setAdbHost(ctx: Context, value: String) {
+        sp(ctx).edit().putString("adb_host", value.trim()).apply()
+    }
+
+    fun adbPort(ctx: Context): Int = sp(ctx).getInt("adb_port", 0)
+
+    fun setAdbPort(ctx: Context, value: Int) {
+        sp(ctx).edit().putInt("adb_port", value).apply()
+    }
+
     fun helperEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("helper_enabled", false)
 
     fun setHelperEnabled(ctx: Context, value: Boolean) {

@@ -103,6 +103,13 @@ private fun PetrosCallScreen() {
     var audioMessage by remember { mutableStateOf("") }
     var testNumber by remember { mutableStateOf("") }
     var pairingCode by remember { mutableStateOf("") }
+    var pairingPort by remember { mutableStateOf("") }
+    var pairingHost by remember {
+        mutableStateOf(Prefs.adbHost(ctx).ifEmpty { AdbClient.localWifiHost() ?: "" })
+    }
+    var debugPort by remember {
+        mutableStateOf(Prefs.adbPort(ctx).takeIf { it > 0 }?.toString() ?: "")
+    }
     var pairingMessage by remember { mutableStateOf("") }
     var testing by remember { mutableStateOf(false) }
 
@@ -462,42 +469,122 @@ private fun PetrosCallScreen() {
             }
             Spacer(Modifier.height(8.dp))
             Text(
-                "1. Android 11+: enable Developer options → Wireless debugging (on WiFi).\n" +
-                    "2. Tap \"Pair device with pairing code\" and keep that screen open: it shows a 6-digit code.\n" +
-                    "3. Enter the code here and tap Pair — this app talks to the phone's own ADB itself, with no computer and no extra app.\n" +
-                    "4. The helper then runs as the shell user to capture and play real call audio; it reconnects automatically after a reboot or WiFi change.",
+                "1. Enable Developer options → Wireless debugging (same WiFi).\n" +
+                    "2. Tap \"Pair device with pairing code\": the popup shows a 6-digit code and a port.\n" +
+                    "3. Type the code and that port here and tap Pair — the app talks to the phone's ADB itself (no computer, no extra app).\n" +
+                    "4. If it asks after pairing, type the \"IP address & Port\" from the top of the Wireless debugging screen and tap Connect. Later reconnects are automatic.",
                 color = Muted,
                 fontSize = 12.sp,
             )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "This phone's WiFi address: " + (AdbClient.localWifiHost() ?: "not on WiFi"),
+                color = Muted,
+                fontSize = 11.5.sp,
+            )
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = {
-                if (!Helper.openWirelessDebugging(ctx)) {
-                    pairingMessage = "Open Settings → Developer options → Wireless debugging"
-                }
-            }) { Text("Open Wireless debugging") }
-            Spacer(Modifier.height(8.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(
+                    value = pairingCode,
+                    onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) },
+                    label = { Text("6-digit code") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedTextField(
+                    value = pairingPort,
+                    onValueChange = { pairingPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("Pairing port") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Spacer(Modifier.height(6.dp))
             OutlinedTextField(
-                value = pairingCode,
-                onValueChange = { pairingCode = it.filter { ch -> ch.isDigit() }.take(6) },
-                label = { Text("6-digit pairing code") },
+                value = pairingHost,
+                onValueChange = { pairingHost = it.trim() },
+                label = { Text("IP address (auto)") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    pairingMessage = "Searching over mDNS for the pairing port…"
+                    scope.launch {
+                        val found = withContext(Dispatchers.IO) { Helper.findPorts(ctx.applicationContext) }
+                        if (found.host != null) pairingHost = found.host
+                        if (found.pairingPort != null) pairingPort = found.pairingPort.toString()
+                        if (found.connectPort != null) debugPort = found.connectPort.toString()
+                        pairingMessage = when {
+                            found.pairingPort != null && found.connectPort != null ->
+                                "Found pairing port ${found.pairingPort} and debug port ${found.connectPort}. Enter the code and tap Pair."
+                            found.pairingPort != null ->
+                                "Found pairing port ${found.pairingPort}. Enter the code and tap Pair."
+                            found.connectPort != null ->
+                                "Found debug port ${found.connectPort}. Open the pairing popup to pair, or type its port."
+                            else ->
+                                "No port found automatically — type the port shown in the Pair device with pairing code popup."
+                        }
+                        revision++
+                    }
+                }) { Text("Auto-find ports") }
+                OutlinedButton(onClick = {
+                    if (!Helper.openWirelessDebugging(ctx)) {
+                        pairingMessage = "Open Settings → Developer options → Wireless debugging"
+                    }
+                }) { Text("Wireless debugging") }
+            }
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(
+            Button(
                 onClick = {
                     if (pairingCode.length != 6) {
-                        pairingMessage = "Enter all 6 digits shown on the Wireless debugging screen."
-                        return@OutlinedButton
+                        pairingMessage = "Enter all 6 digits shown in the pairing popup."
+                        return@Button
                     }
                     pairingMessage = "Pairing with Wireless debugging…"
                     scope.launch {
-                        val ok = withContext(Dispatchers.IO) { Helper.pair(ctx.applicationContext, pairingCode) }
-                        pairingMessage = if (ok) "Paired and helper connected." else Prefs.helperStatus(ctx)
+                        val ok = withContext(Dispatchers.IO) {
+                            Helper.pair(
+                                ctx.applicationContext,
+                                pairingCode,
+                                pairingHost,
+                                pairingPort,
+                                debugPort,
+                            )
+                        }
+                        pairingMessage = if (ok) "Paired and helper connected." else Helper.statusText(ctx)
                         revision++
                     }
                 },
+                colors = ButtonDefaults.buttonColors(containerColor = Accent),
             ) { Text(if (adbPaired) "Pair again" else "Pair and connect") }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                "Already paired? Enter the port from the top of the Wireless debugging screen and connect:",
+                color = Muted,
+                fontSize = 11.5.sp,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = debugPort,
+                    onValueChange = { debugPort = it.filter { ch -> ch.isDigit() }.take(5) },
+                    label = { Text("Debug port") },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f),
+                )
+                OutlinedButton(onClick = {
+                    pairingMessage = "Connecting…"
+                    scope.launch {
+                        val ok = withContext(Dispatchers.IO) {
+                            Helper.connectNow(ctx.applicationContext, pairingHost, debugPort)
+                        }
+                        pairingMessage = if (ok) "Connected — helper running." else Helper.statusText(ctx)
+                        revision++
+                    }
+                }) { Text("Connect") }
+            }
             if (pairingMessage.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
                 Text(pairingMessage, color = Muted, fontSize = 12.sp)
