@@ -155,6 +155,17 @@ or ends the call on the SIM.
     pairing succeeds but the connect port is not advertised over mDNS, entering the "IP
     address & Port" shown at the top of Wireless debugging in the same box connects
     directly. No notification, no computer and no extra app.
+- **Call forwarding in both directions.** The Android app reports every call as it happens
+  (`call:incoming`, `call:outgoing`, `call:answered`, `call:ended`) through both the
+  `PHONE_STATE` broadcast and Android 12+'s `TelephonyCallback`, so OEM builds that restrict
+  the broadcast still deliver call state. Calls placed from the phone's own dialer, calls
+  answered on the phone, and calls missed are all tracked, with a stale-call guard so a call
+  left behind by a killed process never swallows the next one. Calls started in the web app
+  are queued as commands for the phone and their failure reason is shown; the web app rings
+  for an incoming call, closes the ringing screen when the phone answers, and opens the live
+  call overlay (with its audio) for a call answered or placed on the phone itself. When the
+  shell helper is bound it takes over the call audio; the in-app microphone/speaker bridge
+  runs as a fallback until it connects.
 - **Call-audio check.** Alongside the quick speaker/microphone loopback, the Android setup can
   place a real test call (number entered there), wait for it to be answered and let the helper
   measure both directions for a few seconds: `pass`, `one-way` (with which side was missing) or

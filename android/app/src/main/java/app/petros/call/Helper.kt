@@ -333,6 +333,9 @@ object Helper {
             Prefs.setHelperStatus(app, "Helper running as shell (uid $lastUid)")
             syncConfig(app)
             if (Prefs.activeCallId(app) != null && Prefs.activeCallAnswered(app)) {
+                // The shell helper takes over the call audio; stop the microphone/speaker fallback.
+                runCatching { AudioBridge.stop(app) }
+                AudioBridge.prepareCallAudioRoute(app)
                 sendCommand(JSONObject().put("cmd", "start"))
             }
             while (true) {

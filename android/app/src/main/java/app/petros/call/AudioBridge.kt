@@ -121,6 +121,26 @@ object AudioBridge {
 
     fun isRunning(): Boolean = running
 
+    /**
+     * Routes the call to the speaker for the shell-user helper bridge too, so the web
+     * voice it plays out of the speaker is picked up by the phone's microphone and sent
+     * to the other side of the SIM call.
+     */
+    @Synchronized
+    fun prepareCallAudioRoute(ctx: Context) {
+        val app = ctx.applicationContext
+        appContext = app
+        if (running) return
+        routeAudio(app)
+    }
+
+    @Synchronized
+    fun restoreCallAudioRoute() {
+        if (running) return
+        val app = appContext ?: return
+        restoreAudio(app)
+    }
+
     fun cloudAudioUrl(ctx: Context): String = audioUrl(ctx)
 
     private fun audioUrl(ctx: Context): String {

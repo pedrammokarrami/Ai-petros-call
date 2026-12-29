@@ -421,6 +421,7 @@ export function createStore({ dataDir, seed, logger = console }) {
     deviceId,
     direction,
     e2e,
+    ended = true,
   }) {
     const s = load();
     let entry = callId ? s.calls.find((c) => c.id === callId) : null;
@@ -438,17 +439,25 @@ export function createStore({ dataDir, seed, logger = console }) {
       if (e2e) entry.e2e = true;
       s.calls.unshift(entry);
     } else {
+      // A later event may carry the caller's real number (e.g. resolved from the call log
+      // when the ring broadcast had none), so keep the record current.
+      if (phone && phone !== 'unknown') entry.phone = phone;
       if (name) entry.name = name;
       if (deviceId && !entry.deviceId) entry.deviceId = deviceId;
       if (direction) entry.direction = direction;
       if (e2e) entry.e2e = true;
     }
-    if (endedAt !== undefined || answered !== undefined || durationSec !== undefined) {
+    if (!ended) {
+      // "call:answered" updates the live record without closing it.
+      if (typeof answered === 'boolean') entry.answered = answered;
+    } else if (endedAt !== undefined || answered !== undefined || durationSec !== undefined) {
+      if (startedAt && !entry.startedAt) entry.startedAt = startedAt;
       entry.endedAt = endedAt || new Date().toISOString();
       if (typeof answered === 'boolean') entry.answered = answered;
       if (Number.isFinite(durationSec)) entry.durationSec = Math.max(0, Math.round(durationSec));
-      // An outgoing call stays outgoing when it ends, whatever "answered" says.
-      if (!direction && entry.direction !== 'outgoing') {
+      // An outgoing call stays outgoing when it ends; an unanswered incoming call is
+      // a missed call, whatever the phone reported as its last state.
+      if (entry.direction !== 'outgoing') {
         entry.direction = entry.answered ? 'incoming' : 'missed';
       }
     }

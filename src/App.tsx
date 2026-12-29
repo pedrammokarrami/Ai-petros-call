@@ -68,6 +68,17 @@ function contactsFromServer(list: ServerSnapshot['contacts']): Contact[] {
   }));
 }
 
+interface StartCallOptions {
+  contactId?: string;
+  name: string;
+  phone: string;
+  routeMode: RouteMode;
+  callKind?: 'audio' | 'video';
+  dialOnPhone?: boolean;
+  fromPhone?: boolean;
+  sim?: string;
+}
+
 export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [activeTab, setActiveTab] = useState<AppTab>('recents');
@@ -148,6 +159,7 @@ export default function App() {
   const phoneCallSeenRef = useRef(false);
   const phoneDialedRef = useRef(false);
   const nativeCallRef = useRef<(action: string, phone?: string) => void>(() => undefined);
+  const startCallRef = useRef<((options: StartCallOptions) => void) | null>(null);
   const nativeSessionRef = useRef('');
   const e2eRef = useRef<{ key: CryptoKey; phoneKey: string; clientKey: string } | null>(null);
   const decryptCacheRef = useRef(new Map<string, string>());
@@ -381,8 +393,8 @@ export default function App() {
         if (snapshot.sendError) {
           showToast(`SMS not sent: ${snapshot.sendError}`);
         }
-        // The phone's live call state: rings the web phone and closes the overlay
-        // again when the call is answered elsewhere or ends on the phone.
+        // The phone's live call state: rings the web phone, joins a call the phone
+        // answered or placed itself, and closes the overlay when the call ends.
         if (phoneCall?.ringing && !activeCallRef.current && !incomingCallRef.current) {
           const contact = findContactByPhone(nextContacts, phoneCall.phone);
           const callerName = contact?.name ?? phoneCall.phone;
@@ -398,6 +410,24 @@ export default function App() {
             callKind: 'audio',
             expanded: false,
           });
+        } else if (
+          phoneCall?.ringing &&
+          incomingCallRef.current &&
+          phoneIncomingRef.current &&
+          phoneCall.phone !== incomingCallRef.current.phone
+        ) {
+          const current = phoneCall;
+          const contact = findContactByPhone(nextContacts, current.phone);
+          setIncomingCall((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  contactId: contact?.id ?? prev.contactId,
+                  name: contact?.name ?? current.phone,
+                  phone: contact?.phone ?? current.phone,
+                }
+              : prev,
+          );
         }
         if (
           phoneCall &&
@@ -405,6 +435,33 @@ export default function App() {
           sameNumber(phoneCall.phone, activeCallRef.current.phone)
         ) {
           phoneCallSeenRef.current = true;
+        }
+        if (
+          phoneCall &&
+          !phoneCall.ringing &&
+          !activeCallRef.current &&
+          !phoneDialedRef.current &&
+          !phoneCallSeenRef.current
+        ) {
+          // The call was answered on the phone (or placed from the phone's own dialer):
+          // close the ringing screen and bring up the live call here with its audio.
+          const wasRingingHere = Boolean(incomingCallRef.current && phoneIncomingRef.current);
+          if (wasRingingHere) {
+            phoneIncomingRef.current = false;
+            setIncomingCall(null);
+          }
+          if (phoneCall.direction === 'outgoing' || phoneCall.answered || wasRingingHere) {
+            const contact = findContactByPhone(nextContacts, phoneCall.phone);
+            phoneCallSeenRef.current = true;
+            startCallRef.current?.({
+              contactId: contact?.id,
+              name: contact?.name ?? phoneCall.phone,
+              phone: contact?.phone ?? phoneCall.phone,
+              routeMode: 'server-routed',
+              dialOnPhone: false,
+              fromPhone: true,
+            });
+          }
         }
         if (!phoneCall) {
           if (phoneIncomingRef.current && incomingCallRef.current) {
@@ -593,16 +650,7 @@ export default function App() {
     dialOnPhone = true,
     fromPhone = false,
     sim,
-  }: {
-    contactId?: string;
-    name: string;
-    phone: string;
-    routeMode: RouteMode;
-    callKind?: 'audio' | 'video';
-    dialOnPhone?: boolean;
-    fromPhone?: boolean;
-    sim?: string;
-  }) => {
+  }: StartCallOptions) => {
     const contact =
       contacts.find((c) => c.id === contactId) ?? findContactByPhone(contacts, phone);
     const targetPhone = contact?.phone ?? phone;
@@ -626,13 +674,33 @@ export default function App() {
       void (async () => {
         if (!e2eRef.current && device?.e2eKey) await ensureE2e(device.e2eKey);
         const key = e2eRef.current?.key;
-        if (key) {
-          const sealed = await sealText(key, targetPhone);
-          await api.dial(sealed, contact?.name ?? name, chosenSim, true);
-        } else {
-          await api.dial(targetPhone, contact?.name ?? name, chosenSim);
+        const result = key
+          ? await api.dial(await sealText(key, targetPhone), contact?.name ?? name, chosenSim, true)
+          : await api.dial(targetPhone, contact?.name ?? name, chosenSim);
+        if (result.queued === false) {
+          showToast('No Android phone is paired to place the call');
+          return;
         }
-      })().catch(() => undefined);
+        if (result.commandId) {
+          const commandId = result.commandId;
+          timeoutsRef.current.push(
+            window.setTimeout(() => {
+              void api
+                .commandStatus(commandId)
+                .then((status) => {
+                  if (status.command?.status === 'failed') {
+                    showToast(
+                      `Call failed: ${status.command.error || 'the phone could not place it'}`,
+                    );
+                  }
+                })
+                .catch(() => undefined);
+            }, 4000),
+          );
+        }
+      })().catch((err: unknown) => {
+        showToast(`Call failed: ${err instanceof Error ? err.message : 'unknown error'}`);
+      });
     }
 
     phoneIncomingRef.current = false;
@@ -712,6 +780,7 @@ export default function App() {
     setCallLogs((prev) => [newLog, ...prev]);
     setActiveCall(null);
   };
+  startCallRef.current = startCall;
 
   const triggerIncomingDemoCall = () => {
     const caller = contacts[0];

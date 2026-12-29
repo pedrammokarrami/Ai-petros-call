@@ -12,7 +12,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
+import android.telephony.TelephonyCallback
 import android.telephony.TelephonyManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -29,6 +31,8 @@ import kotlinx.coroutines.launch
 class ListenerService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
     private var callReceiver: BroadcastReceiver? = null
+    private var callStateCallback: Any? = null
+    private var telephonyManager: TelephonyManager? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -40,6 +44,7 @@ class ListenerService : Service() {
             runCatching { BleLink.start(applicationContext) }
         }
         registerCallReceiver()
+        registerCallStateCallback()
         scope.launch {
             while (isActive) {
                 if (!Prefs.registered(applicationContext) || !Prefs.hardwareSent(applicationContext)) {
@@ -92,6 +97,7 @@ class ListenerService : Service() {
     }
 
     override fun onDestroy() {
+        unregisterCallStateCallback()
         callReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
         callReceiver = null
         Prefs.setListening(this, false)
@@ -109,6 +115,44 @@ class ListenerService : Service() {
         val filter = IntentFilter(TelephonyManager.ACTION_PHONE_STATE_CHANGED)
         ContextCompat.registerReceiver(this, receiver, filter, ContextCompat.RECEIVER_EXPORTED)
         callReceiver = receiver
+    }
+
+    /**
+     * Android 12+ delivers call state changes directly through TelephonyCallback, which
+     * some OEM builds (MIUI/HyperOS) do not mirror as a background PHONE_STATE broadcast.
+     * Both paths feed the same CallTracker state machine, which ignores duplicates.
+     */
+    private fun registerCallStateCallback() {
+        if (Build.VERSION.SDK_INT < 31 || callStateCallback != null) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val manager = getSystemService(TelephonyManager::class.java) ?: return
+        val callback = object : TelephonyCallback(), TelephonyCallback.CallStateListener {
+            override fun onCallStateChanged(state: Int) {
+                val app = applicationContext
+                when (state) {
+                    TelephonyManager.CALL_STATE_RINGING -> CallTracker.onState(app, "RINGING", null)
+                    TelephonyManager.CALL_STATE_OFFHOOK -> CallTracker.onState(app, "OFFHOOK", null)
+                    TelephonyManager.CALL_STATE_IDLE -> CallTracker.onState(app, "IDLE", null)
+                }
+            }
+        }
+        runCatching { manager.registerTelephonyCallback(ContextCompat.getMainExecutor(this), callback) }
+            .onSuccess {
+                callStateCallback = callback
+                telephonyManager = manager
+            }
+    }
+
+    private fun unregisterCallStateCallback() {
+        val callback = callStateCallback ?: return
+        val manager = telephonyManager
+        runCatching { manager?.unregisterTelephonyCallback(callback as TelephonyCallback) }
+        callStateCallback = null
+        telephonyManager = null
     }
 
     private fun createChannel() {

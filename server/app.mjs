@@ -587,6 +587,7 @@ export function createApp({ config, seed, contacts = [], logger = console, apnsS
         durationSec: call.durationSec,
         direction: call.direction,
         e2e: call.e2e,
+        ended: String(body.event || '') === 'call:ended',
       });
       logger.log(`call: ${call.event} ${call.e2e ? '(sealed)' : call.phone} (${entry.id}) -> ${entry.direction}`);
       broadcastState({ inboundCall: { callId: entry.id, phone: entry.phone, direction: entry.direction } });

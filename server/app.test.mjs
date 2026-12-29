@@ -2058,10 +2058,30 @@ test('paired devices exchange ECDH keys and the relay only forwards sealed messa
       (await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(callBody), body: callBody })).status,
       200,
     );
+    // A call answered on the phone updates the live record without ending it.
+    const answeredBody = JSON.stringify({
+      event: 'call:answered',
+      deviceId,
+      payload: {
+        callId: 'call-e2e-1',
+        number: sealedNumber,
+        e2e: true,
+        answered: true,
+        direction: 'incoming',
+      },
+    });
+    assert.equal(
+      (await fetch(`${s.base}/api/inbox`, { method: 'POST', headers: signDevice(answeredBody), body: answeredBody })).status,
+      200,
+    );
     const sealedState = await (await fetch(`${s.base}/api/state`, { headers: auth })).json();
     const sealedCall = sealedState.calls.find((c) => c.id === 'call-e2e-1');
     assert.equal(sealedCall.e2e, true);
     assert.equal(sealedCall.phone, sealedNumber);
+    assert.equal(sealedCall.answered, true);
+    assert.equal(sealedCall.endedAt, undefined, 'call:answered keeps the call live');
+    assert.equal(sealedState.activeCall?.callId, 'call-e2e-1');
+    assert.equal(sealedState.activeCall?.ringing, false);
     assert.equal(open(sharedWeb, sealedCall.phone), '+15551234567');
     const plainCallEnd = JSON.stringify({
       event: 'call:ended',

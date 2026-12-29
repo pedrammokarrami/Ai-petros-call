@@ -163,7 +163,8 @@ object LocalServer {
             "send" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
                 val threadId = json?.optString("threadId").orEmpty()
-                val text = json?.optString("text").orEmpty()
+                val rawText = json?.optString("text").orEmpty()
+                val text = if (E2eProtocol.isSealed(rawText)) E2e.openText(ctx, rawText).orEmpty() else rawText
                 val sim = json?.optString("sim").orEmpty()
                 val phone = threadId.removePrefix("local-")
                 if (phone.isNotEmpty() && text.isNotEmpty()) sendSms(ctx, phone, text, sim)
@@ -171,7 +172,8 @@ object LocalServer {
             }
             "call" -> {
                 val json = runCatching { JSONObject(body) }.getOrNull()
-                val phone = json?.optString("phone").orEmpty()
+                val rawPhone = json?.optString("phone").orEmpty()
+                val phone = if (E2eProtocol.isSealed(rawPhone)) E2e.openText(ctx, rawPhone).orEmpty() else rawPhone
                 val sim = json?.optString("sim").orEmpty()
                 dial(ctx, phone, sim.ifEmpty { threadSim(ctx, phone) })
                 respondJson(output, 200, JSONObject().put("ok", true).put("queued", true))
