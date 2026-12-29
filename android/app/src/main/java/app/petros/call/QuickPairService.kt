@@ -12,9 +12,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 
 /**
- * Runs the Quick connect pairing from the notification reply: finds the pairing port
- * (or uses the one typed with the code), pairs with adbd, starts the built-in helper
- * and reports the outcome in the notification shade.
+ * Runs the Quick connect pairing from the notification reply: pairs with adbd using
+ * the code and port typed there (or connects with the debug port when already paired),
+ * starts the built-in helper and reports the outcome in the notification and the app.
  */
 class QuickPairService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
@@ -24,35 +24,23 @@ class QuickPairService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (busy) return START_NOT_STICKY
         busy = true
-        val code = intent?.getStringExtra(EXTRA_CODE).orEmpty()
+        val code = intent?.getStringExtra(EXTRA_CODE).orEmpty().trim()
         val port = intent?.getIntExtra(EXTRA_PORT, 0) ?: 0
+        val hostExtra = intent?.getStringExtra(EXTRA_HOST)?.trim()?.ifEmpty { null }
         val app = applicationContext
-        startForegroundCompat("Pairing with Wireless debugging…")
+        val host = hostExtra ?: AdbClient.localWifiHost()
+        if (code.isEmpty()) {
+            startForegroundCompat("Connecting to Wireless debugging…")
+        } else {
+            startForegroundCompat("Pairing with Wireless debugging…")
+        }
         scope.launch {
             try {
                 QuickPair.ensureChannel(app)
-                val host = AdbClient.localWifiHost()
-                val ok = runCatching {
-                    Helper.pair(app, code, host, if (port > 0) port.toString() else null, null)
-                }.getOrDefault(false)
-                val paired = Prefs.adbPaired(app)
-                val bound = Helper.isBound()
-                if (ok || (paired && bound)) {
-                    QuickPair.showSuccess(
-                        app,
-                        "Paired ✓ The call-audio helper is running as the shell user. Return to Petros Call, it stays connected.",
-                    )
-                } else if (ok || paired) {
-                    QuickPair.showSuccess(
-                        app,
-                        "Paired ✓. If the helper asks for the debug port, open Petros Call and enter the \"IP address & Port\" from the top of the Wireless debugging screen.",
-                    )
+                if (code.isEmpty()) {
+                    connectWithPort(app, host, port)
                 } else {
-                    val reason = Helper.statusText(app).ifEmpty { "Could not pair" }
-                    QuickPair.showPrompt(
-                        app,
-                        "Pairing failed: $reason\nKeep the \"Pair device with pairing code\" popup open and reply with the 6-digit code (or code and port, e.g. 123456 37291).",
-                    )
+                    pairWithCode(app, code, host, port)
                 }
             } finally {
                 busy = false
@@ -61,6 +49,54 @@ class QuickPairService : Service() {
             }
         }
         return START_NOT_STICKY
+    }
+
+    private fun connectWithPort(app: android.content.Context, host: String?, port: Int) {
+        val ok = runCatching {
+            Helper.connectNow(app, host, if (port > 0) port.toString() else null)
+        }.getOrDefault(false)
+        if (ok && Helper.isBound()) {
+            QuickPair.showSuccess(
+                app,
+                "Connected ✓ The call-audio helper is running as the shell user. Return to Petros Call.",
+            )
+        } else {
+            val reason = Helper.statusText(app).ifEmpty { "Could not connect" }
+            QuickPair.showPrompt(
+                app,
+                "Connect failed: $reason\nReply here with the port shown at the top of the Wireless debugging screen (e.g. 37291).",
+                replyLabel = "Debug port",
+            )
+        }
+    }
+
+    private fun pairWithCode(app: android.content.Context, code: String, host: String?, port: Int) {
+        val ok = runCatching {
+            Helper.pair(app, code, host, if (port > 0) port.toString() else null, null)
+        }.getOrDefault(false)
+        val paired = Prefs.adbPaired(app)
+        val bound = Helper.isBound()
+        when {
+            ok && bound -> QuickPair.showSuccess(
+                app,
+                "Paired ✓ The call-audio helper is running as the shell user. Return to Petros Call, it stays connected.",
+            )
+            ok || paired -> {
+                Prefs.setHelperStatus(app, "Paired — waiting for the debug port from the notification")
+                QuickPair.showPrompt(
+                    app,
+                    "Paired ✓ If it has not connected yet, reply here with the port shown at the top of the Wireless debugging screen (e.g. 37291).",
+                    replyLabel = "Debug port",
+                )
+            }
+            else -> {
+                val reason = Helper.statusText(app).ifEmpty { "Could not pair" }
+                QuickPair.showPrompt(
+                    app,
+                    "Pairing failed: $reason\nKeep the \"Pair device with pairing code\" popup open and reply with its 6-digit code and port (e.g. 123456 37291).",
+                )
+            }
+        }
     }
 
     private fun startForegroundCompat(message: String) {
@@ -87,6 +123,7 @@ class QuickPairService : Service() {
     companion object {
         const val EXTRA_CODE = "pairing_code"
         const val EXTRA_PORT = "pairing_port"
+        const val EXTRA_HOST = "pairing_host"
         @Volatile private var busy = false
     }
 }

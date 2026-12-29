@@ -178,6 +178,12 @@ object Prefs {
         sp(ctx).edit().putString("helper_status", value).apply()
     }
 
+    fun quickPairPending(ctx: Context): Boolean = sp(ctx).getBoolean("quick_pair_pending", false)
+
+    fun setQuickPairPending(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean("quick_pair_pending", value).apply()
+    }
+
     // ---- Bluetooth LE direct link ---------------------------------------------
 
     fun bleEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("ble_enabled", false)

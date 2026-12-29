@@ -88,7 +88,7 @@ object Helper {
             }
             val host = hostInput?.trim()?.ifEmpty { null }
                 ?: AdbClient.localWifiHost()
-                ?: throw IllegalStateException("Connect this phone to WiFi (or enter the IP address shown in the dialog)")
+                ?: throw IllegalStateException("Connect this phone to WiFi and try again")
             var port = pairingPortInput?.trim()?.toIntOrNull()
             if (port == null || port !in 1..65535) {
                 Prefs.setHelperStatus(app, "Looking for the pairing service…")
@@ -97,7 +97,7 @@ object Helper {
             if (port == null || port !in 1..65535) {
                 Prefs.setHelperStatus(
                     app,
-                    "Pairing port missing — type the port shown in the 'Pair device with pairing code' dialog",
+                    "Pairing port missing — reply with the code and the port shown in the pairing popup",
                 )
                 return false
             }
@@ -164,7 +164,7 @@ object Helper {
             return
         }
         if (!Prefs.adbPaired(app)) {
-            Prefs.setHelperStatus(app, "Pair with Wireless debugging first")
+            Prefs.setHelperStatus(app, "Not paired yet — tap Connect audio helper")
             return
         }
         if (connected) {
@@ -204,14 +204,14 @@ object Helper {
                 return false
             }
             if (!Prefs.adbPaired(app)) {
-                Prefs.setHelperStatus(app, "Pair with Wireless debugging first")
+                Prefs.setHelperStatus(app, "Not paired yet — tap Connect audio helper")
                 return false
             }
             Prefs.setHelperStatus(app, "Connecting to Wireless debugging…")
             if (!connectAdb(app)) {
                 Prefs.setHelperStatus(
                     app,
-                    "Wireless debugging not reachable — enter the IP address & Port shown at the top of the Wireless debugging screen and tap Connect",
+                    "Wireless debugging not reachable — turn it on and try again",
                 )
                 return false
             }
