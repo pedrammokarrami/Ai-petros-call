@@ -1,47 +1,21 @@
 package app.petros.call
 
-import android.app.Service
-import android.content.Intent
+import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
-import android.media.AudioTrack
 import android.media.AudioRecord
-import android.os.IBinder
+import android.media.AudioTrack
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.math.sqrt
 
 /**
- * Privileged call-audio helper. Shizuku starts this service inside a process that
+ * Privileged call-audio helper. Shizuku starts this Binder inside a process that
  * runs as the shell user, which holds CAPTURE_AUDIO_OUTPUT. That lets it read the
  * real SIM call's downlink (and uplink for measurement) with VOICE_DOWNLINK /
  * VOICE_UPLINK and play the other phone's voice into the call. Phones where this
  * is not allowed keep using the in-app microphone and speaker bridge.
  */
-class HelperService : Service() {
-    private val binder = object : IHelperService.Stub() {
-        override fun configure(cloudUrl: String?, localUrl: String?, deviceId: String?, secret: String?) {
-            this@HelperService.cloudUrl = cloudUrl.orEmpty()
-            this@HelperService.localUrl = localUrl.orEmpty()
-            this@HelperService.deviceId = deviceId.orEmpty()
-            this@HelperService.secret = secret.orEmpty()
-        }
-
-        override fun startBridge() {
-            this@HelperService.startBridge()
-        }
-
-        override fun stopBridge() {
-            this@HelperService.stopBridge()
-        }
-
-        override fun isBridgeRunning(): Boolean = running
-
-        override fun measureCall(durationMs: Int): IntArray = this@HelperService.measureCall(durationMs)
-
-        override fun info(): String =
-            "helper uid=${android.os.Process.myUid()} running=$running sockets=${sockets.size}"
-    }
-
+class HelperService : IHelperService.Stub() {
     @Volatile private var cloudUrl = ""
     @Volatile private var localUrl = ""
     @Volatile private var deviceId = ""
@@ -53,15 +27,20 @@ class HelperService : Service() {
     private val playLock = Any()
     private var track: AudioTrack? = null
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    constructor()
 
-    override fun onDestroy() {
-        stopBridge()
-        super.onDestroy()
+    @Suppress("unused")
+    constructor(context: Context) : this()
+
+    override fun configure(cloudUrl: String?, localUrl: String?, deviceId: String?, secret: String?) {
+        this.cloudUrl = cloudUrl.orEmpty()
+        this.localUrl = localUrl.orEmpty()
+        this.deviceId = deviceId.orEmpty()
+        this.secret = secret.orEmpty()
     }
 
     @Synchronized
-    private fun startBridge() {
+    override fun startBridge() {
         if (running) return
         running = true
         val urls = listOf(cloudUrl, localUrl).filter { it.isNotBlank() }
@@ -89,7 +68,7 @@ class HelperService : Service() {
     }
 
     @Synchronized
-    private fun stopBridge() {
+    override fun stopBridge() {
         if (!running && sockets.isEmpty()) return
         running = false
         runCatching { captureThread?.interrupt() }
@@ -103,6 +82,16 @@ class HelperService : Service() {
             runCatching { track?.release() }
             track = null
         }
+    }
+
+    override fun isBridgeRunning(): Boolean = running
+
+    override fun info(): String =
+        "helper uid=${android.os.Process.myUid()} running=$running sockets=${sockets.size}"
+
+    override fun destroy() {
+        stopBridge()
+        System.exit(0)
     }
 
     private fun openRecorder(source: Int): AudioRecord? {
@@ -155,7 +144,7 @@ class HelperService : Service() {
         }
     }
 
-    private fun measureCall(durationMs: Int): IntArray {
+    override fun measureCall(durationMs: Int): IntArray {
         val duration = durationMs.coerceIn(500, 10000)
         val down = openRecorder(SOURCE_VOICE_DOWNLINK) ?: openRecorder(SOURCE_VOICE_CALL)
         val up = openRecorder(SOURCE_VOICE_UPLINK) ?: openRecorder(SOURCE_VOICE_CALL)
@@ -235,12 +224,9 @@ class HelperService : Service() {
     companion object {
         private const val SAMPLE_RATE = 16000
         private const val FRAME_SAMPLES = 320
-        // Hidden AudioRecord sources: VOICE_UPLINK (2), VOICE_DOWNLINK (3), VOICE_CALL (4).
+        // Audio sources for the two directions of a call (hidden constants kept numeric).
         private const val SOURCE_VOICE_UPLINK = 2
         private const val SOURCE_VOICE_DOWNLINK = 3
         private const val SOURCE_VOICE_CALL = 4
-        private const val CHANNEL_IN_MONO = 16
-        private const val CHANNEL_OUT_MONO = 4
-        private const val ENCODING_PCM_16BIT = 2
     }
 }

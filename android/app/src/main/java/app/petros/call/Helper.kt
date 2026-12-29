@@ -5,7 +5,7 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
-import moe.shizuku.api.Shizuku
+import rikka.shizuku.Shizuku
 
 /**
  * Client side of the privileged call-audio helper. Shizuku is the on-device ADB

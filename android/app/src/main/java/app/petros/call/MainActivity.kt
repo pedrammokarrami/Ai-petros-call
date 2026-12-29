@@ -323,6 +323,8 @@ private fun PetrosCallScreen() {
                     )
                     if (android.os.Build.VERSION.SDK_INT >= 31) {
                         wanted.add(Manifest.permission.BLUETOOTH_CONNECT)
+                        wanted.add(Manifest.permission.BLUETOOTH_ADVERTISE)
+                        wanted.add(Manifest.permission.BLUETOOTH_SCAN)
                     }
                     permissionLauncher.launch(wanted.toTypedArray())
                 },
@@ -377,6 +379,45 @@ private fun PetrosCallScreen() {
                     )
                 }
             }
+        }
+
+        Section(title = "Bluetooth LE direct link") {
+            val bleEnabled = remember(revision) { Prefs.bleEnabled(ctx) }
+            val bleRunning = remember(revision) { BleLink.isRunning() }
+            val bleStatus = remember(revision) { BleLink.statusText() }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Advertise for the iPhone app", fontWeight = FontWeight.SemiBold)
+                    Text(
+                        bleStatus,
+                        color = if (bleRunning) Good else Muted,
+                        fontSize = 12.5.sp,
+                    )
+                }
+                Switch(
+                    checked = bleEnabled,
+                    onCheckedChange = { checked ->
+                        Prefs.setBleEnabled(ctx, checked)
+                        if (checked) BleLink.start(ctx) else BleLink.stop()
+                        revision++
+                    },
+                )
+            }
+            Text(
+                "When both phones are near each other, the iPhone app finds this phone over Bluetooth LE and sends texts, call events and encrypted call audio directly, without WiFi or tethering. The cloud relay is used only when the phones are apart.",
+                color = Muted,
+                fontSize = 12.sp,
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Pairing token: " + Prefs.deviceId(ctx) + " · " + (if (bleRunning) "link ready" else "off"),
+                color = Muted,
+                fontSize = 11.5.sp,
+            )
         }
 
         Section(title = "Call audio helper (Wireless Debugging)") {

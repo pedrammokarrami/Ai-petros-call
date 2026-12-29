@@ -160,6 +160,14 @@ object Prefs {
         sp(ctx).edit().putString("helper_status", value).apply()
     }
 
+    // ---- Bluetooth LE direct link ---------------------------------------------
+
+    fun bleEnabled(ctx: Context): Boolean = sp(ctx).getBoolean("ble_enabled", false)
+
+    fun setBleEnabled(ctx: Context, value: Boolean) {
+        sp(ctx).edit().putBoolean("ble_enabled", value).apply()
+    }
+
     // ---- outbox -------------------------------------------------------------
 
     fun events(ctx: Context): List<EventRecord> {

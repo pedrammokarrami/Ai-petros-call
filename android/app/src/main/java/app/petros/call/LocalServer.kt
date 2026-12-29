@@ -83,6 +83,7 @@ object LocalServer {
         val app = ctx.applicationContext
         appContext = app
         AudioBridge.appContext = app
+        AudioBridge.localSink = { frame -> broadcastCaptured(frame) }
         acceptThread = Thread({
             try {
                 val socket = ServerSocket()
@@ -329,11 +330,6 @@ object LocalServer {
         )
         output.flush()
         audioClients.add(socket)
-        AudioBridge.localSink = { bytes ->
-            for (client in audioClients) {
-                runCatching { client.getOutputStream().write(LocalProtocol.wsFrame(0x2, bytes)) }
-            }
-        }
         runCatching { output.write(LocalProtocol.wsFrame(0x1, "{\"type\":\"ready\",\"role\":\"web\",\"peers\":[\"phone\"]}".toByteArray())) }
         try {
             while (running && !socket.isClosed) {
@@ -386,6 +382,24 @@ object LocalServer {
 
     private fun wsFrame(opcode: Int, payload: ByteArray): ByteArray = LocalProtocol.wsFrame(opcode, payload)
 
+    /** Captured call audio goes to local web pages and to the BLE central (iPhone). */
+    private fun broadcastCaptured(frame: ByteArray) {
+        val packet = LocalProtocol.wsFrame(0x2, frame)
+        for (client in audioClients) runCatching { client.getOutputStream().write(packet) }
+        runCatching { BleLink.sendAudio(frame) }
+    }
+
+    /** Audio frames arriving from the BLE central (iPhone) are played into the call. */
+    fun deliverFromRemote(frame: ByteArray) {
+        val helpers = helperClients.toList()
+        if (helpers.isNotEmpty()) {
+            val packet = LocalProtocol.wsFrame(0x2, frame)
+            for (helper in helpers) runCatching { helper.getOutputStream().write(packet) }
+        } else {
+            AudioBridge.playLocal(frame)
+        }
+    }
+
     /**
      * The privileged Shizuku helper connects here: its captured SIM-call audio is
      * fanned out to the local web page, and the page's voice goes back to the helper
@@ -426,10 +440,7 @@ object LocalServer {
                 }
                 if (mask != null) for (i in payload.indices) payload[i] = (payload[i].toInt() xor mask[i % 4].toInt()).toByte()
                 when (opcode) {
-                    0x2 -> {
-                        val frame = LocalProtocol.wsFrame(0x2, payload)
-                        for (client in audioClients) runCatching { client.getOutputStream().write(frame) }
-                    }
+                    0x2 -> broadcastCaptured(payload)
                     0x8 -> break
                     0x9 -> runCatching { output.write(LocalProtocol.wsFrame(0xA, payload)) }
                     else -> {}
@@ -745,6 +756,7 @@ object LocalServer {
                     .put("sims", Sims.json(ctx)),
             )
             .put("gateway", JSONObject().put("configured", true).put("mode", "local"))
+            .put("ble", JSONObject().put("running", BleLink.isRunning()).put("status", BleLink.statusText()))
             .put("threads", threads)
             .put("calls", calls)
             .put("contacts", contactsJson)

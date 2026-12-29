@@ -9,10 +9,16 @@ const FRAME_SAMPLES = 320; // 20 ms at 16 kHz mono PCM16
 
 import { isSealedFrame, openFrame, sealFrame } from './e2e';
 
+export interface ExternalAudioChannel {
+  send(bytes: Uint8Array): void;
+  onFrame(handler: (bytes: Uint8Array) => void): () => void;
+}
+
 export interface CallAudioOptions {
   deviceId: string | null;
   token: string;
   e2eKey?: CryptoKey | null;
+  external?: ExternalAudioChannel;
   onStatus: (label: string, live: boolean) => void;
 }
 
@@ -22,6 +28,8 @@ export class CallAudio {
   private readonly deviceId: string | null;
   private readonly token: string;
   private readonly e2eKey: CryptoKey | null;
+  private readonly external: ExternalAudioChannel | null;
+  private detachExternal: (() => void) | null = null;
   private readonly onStatus: (label: string, live: boolean) => void;
   private sendChain: Promise<void> = Promise.resolve();
   private incomingChain: Promise<void> = Promise.resolve();
@@ -53,6 +61,7 @@ export class CallAudio {
     this.deviceId = options.deviceId;
     this.token = options.token;
     this.e2eKey = options.e2eKey ?? null;
+    this.external = options.external ?? null;
     this.onStatus = options.onStatus;
   }
 
@@ -98,7 +107,14 @@ export class CallAudio {
     } else {
       this.context?.resume().catch(() => undefined);
     }
-    this.connect();
+    if (this.external) {
+      // No internet needed: the iPhone app bridges these frames over Bluetooth LE.
+      this.remoteJoined = true;
+      this.detachExternal = this.external.onFrame((bytes) => this.handleIncomingBytes(bytes));
+      this.context?.resume().catch(() => undefined);
+    } else {
+      this.connect();
+    }
     this.statusTimer = window.setInterval(() => this.emitStatus(), 1000);
   }
 
@@ -116,6 +132,8 @@ export class CallAudio {
     this.retryTimer = null;
     this.statusTimer = null;
     this.remoteJoined = false;
+    this.detachExternal?.();
+    this.detachExternal = null;
     try {
       this.socket?.close();
     } catch {
@@ -199,6 +217,14 @@ export class CallAudio {
   }
 
   private send(bytes: Uint8Array): boolean {
+    if (this.external) {
+      try {
+        this.external.send(bytes);
+        return true;
+      } catch {
+        return false;
+      }
+    }
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
     try {
@@ -231,12 +257,13 @@ export class CallAudio {
       .catch(() => undefined);
   }
 
-  private handleIncoming(buffer: ArrayBuffer) {
+  private handleIncomingBytes(bytes: Uint8Array) {
     this.lastInAt = Date.now();
-    const bytes = new Uint8Array(buffer);
     const key = this.e2eKey;
     if (!key || !isSealedFrame(bytes)) {
-      this.play(buffer);
+      const copy = new Uint8Array(bytes.length);
+      copy.set(bytes);
+      this.play(copy.buffer as ArrayBuffer);
       return;
     }
     this.incomingChain = this.incomingChain
@@ -254,7 +281,7 @@ export class CallAudio {
   private emitStatus() {
     if (this.stopped) return;
     const now = Date.now();
-    const socketOpen = this.socket?.readyState === WebSocket.OPEN;
+    const socketOpen = this.external ? true : this.socket?.readyState === WebSocket.OPEN;
     const micLive = !this.micBlocked && now - this.lastOutAt < 4000;
     const remoteLive = now - this.lastInAt < 4000;
     let label: string;
@@ -262,7 +289,11 @@ export class CallAudio {
     if (!socketOpen) {
       label = 'Reconnecting audio…';
     } else if (remoteLive) {
-      label = this.outputLabel === 'Bluetooth' ? 'Live · Bluetooth' : 'Live · Server';
+      label = this.external
+        ? 'Live · Bluetooth LE'
+        : this.outputLabel === 'Bluetooth'
+          ? 'Live · Bluetooth'
+          : 'Live · Server';
       live = true;
     } else if (this.remoteJoined && micLive) {
       label = 'Connected · waiting for phone audio';
@@ -300,7 +331,7 @@ export class CallAudio {
     };
     socket.onmessage = (event) => {
       if (event.data instanceof ArrayBuffer) {
-        this.handleIncoming(event.data);
+        this.handleIncomingBytes(new Uint8Array(event.data));
         return;
       }
       if (typeof event.data === 'string') {

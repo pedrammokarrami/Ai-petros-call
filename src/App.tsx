@@ -658,10 +658,29 @@ export default function App() {
     // Live two-way call audio with the paired phone over the server relay.
     stopCallAudio();
     if (device?.id) {
+      const ble = (
+        window as unknown as {
+          petrosBle?: {
+            isConnected?: () => boolean;
+            sendAudio?: (bytes: Uint8Array) => void;
+            onAudio?: (handler: (bytes: Uint8Array) => void) => () => void;
+          };
+        }
+      ).petrosBle;
+      const bleConnected = Boolean(ble?.isConnected?.());
       const audio = new CallAudio({
         deviceId: device.id,
         token: getToken(),
         e2eKey: e2eRef.current?.key ?? null,
+        ...(bleConnected && ble?.sendAudio && ble?.onAudio
+          ? {
+              external: {
+                send: (bytes: Uint8Array) => ble.sendAudio?.(bytes),
+                onFrame: (handler: (bytes: Uint8Array) => void) =>
+                  ble.onAudio?.(handler) ?? (() => undefined),
+              },
+            }
+          : {}),
         onStatus: (label) => {
           setActiveCall((prev) => (prev ? { ...prev, audioRoute: label } : prev));
         },

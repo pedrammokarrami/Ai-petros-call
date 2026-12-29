@@ -36,6 +36,9 @@ class ListenerService : Service() {
         promote()
         Prefs.setListening(this, true)
         runCatching { LocalServer.start(applicationContext) }
+        if (Prefs.bleEnabled(applicationContext)) {
+            runCatching { BleLink.start(applicationContext) }
+        }
         registerCallReceiver()
         scope.launch {
             while (isActive) {
@@ -92,6 +95,7 @@ class ListenerService : Service() {
         callReceiver?.let { receiver -> runCatching { unregisterReceiver(receiver) } }
         callReceiver = null
         Prefs.setListening(this, false)
+        runCatching { BleLink.stop() }
         runCatching { LocalServer.stop() }
         scope.cancel()
         super.onDestroy()

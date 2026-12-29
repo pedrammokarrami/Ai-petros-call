@@ -7,6 +7,7 @@ import WebKit
 struct ContentView: View {
     @AppStorage("petros.serverUrl") private var serverUrl = "https://aipetros.xyz/petros-call/"
     @ObservedObject private var callKit = CallKitManager.shared
+    @ObservedObject private var ble = BleBridge.shared
     @State private var showingSettings = false
     @State private var addressDraft = ""
     @State private var reloadToken = 0
@@ -90,6 +91,14 @@ struct ContentView: View {
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                         }
+                        Section("Bluetooth LE direct link") {
+                            Text("When the Android app advertises its Bluetooth LE link and the phones are near each other, the Relay web app sends texts, call events and encrypted call audio directly over Bluetooth, with the cloud relay used only when the phones are apart.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Text(ble.status)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .navigationTitle("Settings")
                     .navigationBarTitleDisplayMode(.inline)
@@ -118,6 +127,14 @@ struct RelayWebView: UIViewRepresentable {
         configuration.defaultWebpagePreferences.allowsContentJavaScript = true
         configuration.websiteDataStore = .default()
         configuration.userContentController.add(context.coordinator, name: "petros")
+        configuration.userContentController.add(BleBridge.shared, name: "ble")
+        configuration.userContentController.addUserScript(
+            WKUserScript(
+                source: BleBridge.bridgeScript,
+                injectionTime: .atDocumentStart,
+                forMainFrameOnly: false
+            )
+        )
         let webView = WKWebView(frame: .zero, configuration: configuration)
         webView.navigationDelegate = context.coordinator
         webView.allowsBackForwardNavigationGestures = true
@@ -125,6 +142,7 @@ struct RelayWebView: UIViewRepresentable {
         webView.load(URLRequest(url: url))
         context.coordinator.loadedKey = "\(url.absoluteString)#\(reloadToken)"
         CallKitManager.shared.attach(webView: webView)
+        BleBridge.shared.attach(webView: webView)
         return webView
     }
 
@@ -163,6 +181,7 @@ struct RelayWebView: UIViewRepresentable {
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             parent.error = nil
             CallKitManager.shared.attach(webView: webView)
+            BleBridge.shared.attach(webView: webView)
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
