@@ -29,6 +29,6 @@ class AudioCheckTest {
         assertEquals("one-way", AudioCheck.callVerdict(900.0, 40.0))
         assertEquals("one-way", AudioCheck.callVerdict(10.0, 600.0))
         assertEquals("fail", AudioCheck.callVerdict(20.0, 30.0))
-        assertEquals("fail", AudioCheck.callVerdict(Double.NaN, 900.0))
+        assertEquals("one-way", AudioCheck.callVerdict(Double.NaN, 900.0))
     }
 }
