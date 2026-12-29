@@ -84,18 +84,7 @@ export class CallAudio {
     document.addEventListener('visibilitychange', this.onVisibility);
     this.onStatus('Connecting audio…', false);
 
-    try {
-      if (navigator.mediaDevices?.getUserMedia) {
-        this.stream = await navigator.mediaDevices.getUserMedia({
-          audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        });
-      } else {
-        this.micBlocked = true;
-      }
-    } catch {
-      this.stream = null;
-      this.micBlocked = true;
-    }
+    this.stream = await this.openMicrophone();
     if (this.stopped) {
       this.stop();
       return;
@@ -116,6 +105,33 @@ export class CallAudio {
       this.connect();
     }
     this.statusTimer = window.setInterval(() => this.emitStatus(), 1000);
+  }
+
+  /**
+   * The iPhone app activates its AVAudioSession asynchronously after the page asks
+   * for it, so a first getUserMedia can fail while the session is still switching
+   * from playback to play-and-record. Retry briefly before reporting the mic blocked.
+   */
+  private async openMicrophone(): Promise<MediaStream | null> {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      this.micBlocked = true;
+      return null;
+    }
+    const constraints = {
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    };
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      if (this.stopped) return null;
+      try {
+        return await navigator.mediaDevices.getUserMedia(constraints);
+      } catch {
+        if (attempt < 3) {
+          await new Promise((resolve) => window.setTimeout(resolve, 250 + attempt * 300));
+        }
+      }
+    }
+    this.micBlocked = true;
+    return null;
   }
 
   setMuted(muted: boolean) {
